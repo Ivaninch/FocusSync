@@ -15,13 +15,18 @@ import com.smartdevicelink.managers.SdlManagerListener
 import com.smartdevicelink.managers.lifecycle.LifecycleConfigurationUpdate
 import com.smartdevicelink.protocol.enums.FunctionID
 import com.smartdevicelink.proxy.RPCNotification
+import com.smartdevicelink.proxy.RPCResponse
 import com.smartdevicelink.proxy.rpc.OnButtonPress
+import com.smartdevicelink.proxy.rpc.OnHMIStatus
 import com.smartdevicelink.proxy.rpc.Show
 import com.smartdevicelink.proxy.rpc.SubscribeButton
 import com.smartdevicelink.proxy.rpc.enums.AppHMIType
 import com.smartdevicelink.proxy.rpc.enums.ButtonName
+import com.smartdevicelink.proxy.rpc.enums.HMILevel
 import com.smartdevicelink.proxy.rpc.enums.Language
+import com.smartdevicelink.proxy.rpc.enums.TextAlignment
 import com.smartdevicelink.proxy.rpc.listeners.OnRPCNotificationListener
+import com.smartdevicelink.proxy.rpc.listeners.OnRPCResponseListener
 import com.smartdevicelink.transport.BaseTransportConfig
 import com.smartdevicelink.transport.MultiplexTransportConfig
 import com.smartdevicelink.util.SystemInfo
@@ -86,11 +91,14 @@ class SdlService : Service() {
                         }
                     })
 
-                    // Send initial Show RPC
-                    val show = Show()
-                    show.mainField1 = "Ford Focus 3"
-                    show.mainField2 = "Sync 1.1 Online"
-                    sdlManager?.sendRPC(show)
+                    sdlManager?.addOnRPCNotificationListener(FunctionID.ON_HMI_STATUS, object : OnRPCNotificationListener() {
+                        override fun onNotified(notification: RPCNotification) {
+                            val hmiStatus = notification as? OnHMIStatus ?: return
+                            if (hmiStatus.hmiLevel == HMILevel.HMI_FULL) {
+                                sendSyncDisplayUpdate()
+                            }
+                        }
+                    })
                 }
 
                 override fun onDestroy() {
@@ -122,6 +130,24 @@ class SdlService : Service() {
         }
 
         return START_STICKY
+    }
+
+    private fun sendSyncDisplayUpdate() {
+        val show = Show().apply {
+            mainField1 = "Ford Focus 3"
+            mainField2 = "Sync 1.1 Online"
+            alignment = TextAlignment.CENTERED
+            setOnRPCResponseListener(object : OnRPCResponseListener() {
+                override fun onResponse(correlationId: Int, response: RPCResponse) {
+                    if (response.success == true) {
+                        Log.i(TAG, "Successfully sent Show RPC")
+                    } else {
+                        Log.e(TAG, "Failed to send Show RPC: ${response.info}")
+                    }
+                }
+            })
+        }
+        sdlManager?.sendRPC(show)
     }
 
     override fun onDestroy() {
