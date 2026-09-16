@@ -11,6 +11,10 @@ import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
+    // Note: If any dynamic broadcast receivers are added to this activity in the future,
+    // they must explicitly use ContextCompat.RECEIVER_NOT_EXPORTED (or RECEIVER_EXPORTED)
+    // when calling registerReceiver on Android 14+ (TIRAMISU+) to avoid SecurityException.
+
     companion object {
         private const val PERMISSION_REQUEST_CODE = 101
     }
