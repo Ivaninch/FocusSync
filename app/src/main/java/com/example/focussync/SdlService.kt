@@ -32,7 +32,7 @@ class SdlService : Service() {
     companion object {
         private const val TAG = "SdlService"
         private const val FOREGROUND_SERVICE_ID = 111
-        private const val NOTIFICATION_CHANNEL_ID = "SdlServiceChannel"
+        private const val NOTIFICATION_CHANNEL_ID = "sdl_notification_channel"
     }
 
     override fun onCreate() {
@@ -40,20 +40,21 @@ class SdlService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 NOTIFICATION_CHANNEL_ID,
-                "Focus Sync SDL Service",
-                NotificationManager.IMPORTANCE_DEFAULT
+                "Focus Sync Service",
+                NotificationManager.IMPORTANCE_LOW
             )
             val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             notificationManager.createNotificationChannel(channel)
-
-            val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-                .setContentTitle("Focus Sync")
-                .setContentText("Connected to Ford SYNC")
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .build()
-
-            startForeground(FOREGROUND_SERVICE_ID, notification)
         }
+
+        val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setOngoing(true)
+            .setContentTitle("Focus Sync")
+            .setContentText("Connected to Ford SYNC / Waiting for connection")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .build()
+
+        startForeground(FOREGROUND_SERVICE_ID, notification)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
