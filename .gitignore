@@ -1,0 +1,14 @@
+*.iml
+.gradle
+local.properties
+/.idea/
+.DS_Store
+/build
+/app/build
+.gradle/
+app/build/
+build/
+**/.gradle/
+**/build/
+**/app/build/
+**/.gradle/
