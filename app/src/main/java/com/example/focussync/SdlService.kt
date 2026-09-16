@@ -29,6 +29,7 @@ import com.smartdevicelink.proxy.rpc.Show
 import com.smartdevicelink.proxy.rpc.SubscribeButton
 import com.smartdevicelink.proxy.rpc.enums.AppHMIType
 import com.smartdevicelink.proxy.rpc.enums.ButtonName
+import com.smartdevicelink.proxy.rpc.enums.FileType
 import com.smartdevicelink.proxy.rpc.enums.HMILevel
 import com.smartdevicelink.proxy.rpc.enums.Language
 import com.smartdevicelink.proxy.rpc.enums.TextAlignment
@@ -37,7 +38,18 @@ import com.smartdevicelink.proxy.rpc.listeners.OnRPCResponseListener
 import com.smartdevicelink.transport.BaseTransportConfig
 import com.smartdevicelink.transport.MultiplexTransportConfig
 import com.smartdevicelink.util.SystemInfo
+import android.net.Uri
+import com.smartdevicelink.managers.file.filetypes.SdlArtwork
+import com.smartdevicelink.managers.file.MultipleFileCompletionListener
 import java.util.Vector
+import android.os.Handler
+import android.os.Looper
+import com.smartdevicelink.proxy.rpc.Image
+import com.smartdevicelink.proxy.rpc.enums.ImageType
+
+enum class DisplayState {
+    MUSIC, NAVIGATION
+}
 
 class SdlService : Service() {
     private var sdlManager: SdlManager? = null
@@ -48,6 +60,10 @@ class SdlService : Service() {
 
     private var currentTrackTitle: String = "Ford Focus 3"
     private var currentTrackArtist: String = "Sync 1.1 Online"
+
+    private var currentState: DisplayState = DisplayState.MUSIC
+    private val handler = Handler(Looper.getMainLooper())
+    private var navTimeoutRunnable: Runnable? = null
 
     private val activeSessionsChangedListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
         updateActiveMediaController(controllers)
@@ -63,7 +79,7 @@ class SdlService : Service() {
                 currentTrackTitle = if (title.length > 20) title.take(20) else title
                 currentTrackArtist = artist
 
-                if (currentHmiLevel == HMILevel.HMI_FULL) {
+                if (currentHmiLevel == HMILevel.HMI_FULL && currentState == DisplayState.MUSIC) {
                     sendSyncDisplayUpdate()
                 }
             }
@@ -112,6 +128,31 @@ class SdlService : Service() {
         }
 
         setupMediaSessionManager()
+
+        NavigationStateManager.navigationUpdateListener = { navState ->
+            handleNavigationUpdate(navState)
+        }
+    }
+
+    private fun handleNavigationUpdate(navState: NavState) {
+        if (navState.distanceMeters <= 400 || navState.streetOrAlert.lowercase().contains("камера")) {
+            currentState = DisplayState.NAVIGATION
+
+            navTimeoutRunnable?.let { handler.removeCallbacks(it) }
+
+            if (currentHmiLevel == HMILevel.HMI_FULL) {
+                sendSyncNavUpdate(navState)
+            }
+
+            val runnable = Runnable {
+                currentState = DisplayState.MUSIC
+                if (currentHmiLevel == HMILevel.HMI_FULL) {
+                    sendSyncDisplayUpdate()
+                }
+            }
+            navTimeoutRunnable = runnable
+            handler.postDelayed(runnable, 7000)
+        }
     }
 
     private fun setupMediaSessionManager() {
@@ -210,6 +251,7 @@ class SdlService : Service() {
                     })
 
                     registerVoiceCommands()
+                    uploadManeuverIcons()
                 }
 
                 override fun onDestroy() {
@@ -264,6 +306,23 @@ class SdlService : Service() {
         sdlManager?.sendRPCs(listOf(nextCmd, prevCmd, pauseCmd, playCmd), null)
     }
 
+    private fun uploadManeuverIcons() {
+        val icons = ManeuverIconGenerator.generateIcons(this)
+        val artworks = icons.map { (name, file) ->
+            SdlArtwork("icon_$name", FileType.GRAPHIC_PNG, Uri.fromFile(file), true)
+        }
+
+        sdlManager?.fileManager?.uploadArtworks(artworks, object : MultipleFileCompletionListener {
+            override fun onComplete(errors: Map<String, String>?) {
+                if (errors != null && errors.isNotEmpty()) {
+                    Log.e(TAG, "Failed to upload some maneuver icons: $errors")
+                } else {
+                    Log.i(TAG, "Successfully uploaded all maneuver icons")
+                }
+            }
+        })
+    }
+
     private fun sendSyncDisplayUpdate() {
         val show = Show().apply {
             mainField1 = currentTrackTitle
@@ -275,6 +334,28 @@ class SdlService : Service() {
                         Log.i(TAG, "Successfully sent Show RPC")
                     } else {
                         Log.e(TAG, "Failed to send Show RPC: ${response.info}")
+                    }
+                }
+            })
+        }
+        sdlManager?.sendRPC(show)
+    }
+
+    private fun sendSyncNavUpdate(navState: NavState) {
+        val show = Show().apply {
+            mainField1 = "${navState.distanceText} ${navState.maneuverType}"
+            mainField2 = navState.streetOrAlert
+            alignment = TextAlignment.CENTERED
+
+            val iconName = "icon_${navState.maneuverType}"
+            graphic = Image(iconName, ImageType.DYNAMIC)
+
+            setOnRPCResponseListener(object : OnRPCResponseListener() {
+                override fun onResponse(correlationId: Int, response: RPCResponse) {
+                    if (response.success == true) {
+                        Log.i(TAG, "Successfully sent Nav Show RPC")
+                    } else {
+                        Log.e(TAG, "Failed to send Nav Show RPC: ${response.info}")
                     }
                 }
             })
