@@ -3,9 +3,14 @@ package com.example.focussync
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -17,6 +22,8 @@ import com.smartdevicelink.protocol.enums.FunctionID
 import com.smartdevicelink.proxy.RPCNotification
 import com.smartdevicelink.proxy.RPCResponse
 import com.smartdevicelink.proxy.rpc.OnButtonPress
+import com.smartdevicelink.proxy.rpc.AddCommand
+import com.smartdevicelink.proxy.rpc.OnCommand
 import com.smartdevicelink.proxy.rpc.OnHMIStatus
 import com.smartdevicelink.proxy.rpc.Show
 import com.smartdevicelink.proxy.rpc.SubscribeButton
@@ -35,10 +42,48 @@ import java.util.Vector
 class SdlService : Service() {
     private var sdlManager: SdlManager? = null
 
+    private var mediaSessionManager: MediaSessionManager? = null
+    private var activeMediaController: MediaController? = null
+    private var currentHmiLevel: HMILevel = HMILevel.HMI_NONE
+
+    private var currentTrackTitle: String = "Ford Focus 3"
+    private var currentTrackArtist: String = "Sync 1.1 Online"
+
+    private val activeSessionsChangedListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
+        updateActiveMediaController(controllers)
+    }
+
+    private val mediaControllerCallback = object : MediaController.Callback() {
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            super.onMetadataChanged(metadata)
+            metadata?.let {
+                val title = it.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Unknown Title"
+                val artist = it.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "Unknown Artist"
+
+                currentTrackTitle = if (title.length > 20) title.take(20) else title
+                currentTrackArtist = artist
+
+                if (currentHmiLevel == HMILevel.HMI_FULL) {
+                    sendSyncDisplayUpdate()
+                }
+            }
+        }
+
+        override fun onPlaybackStateChanged(state: PlaybackState?) {
+            super.onPlaybackStateChanged(state)
+            // Can be used to update play/pause UI if needed
+        }
+    }
+
     companion object {
         private const val TAG = "SdlService"
         private const val FOREGROUND_SERVICE_ID = 111
         private const val NOTIFICATION_CHANNEL_ID = "sdl_notification_channel"
+
+        private const val CMD_NEXT_ID = 1
+        private const val CMD_PREV_ID = 2
+        private const val CMD_PAUSE_ID = 3
+        private const val CMD_PLAY_ID = 4
     }
 
     override fun onCreate() {
@@ -65,6 +110,39 @@ class SdlService : Service() {
         } else {
             startForeground(FOREGROUND_SERVICE_ID, notification)
         }
+
+        setupMediaSessionManager()
+    }
+
+    private fun setupMediaSessionManager() {
+        try {
+            mediaSessionManager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            val componentName = ComponentName(this, MediaListenerService::class.java)
+            mediaSessionManager?.addOnActiveSessionsChangedListener(activeSessionsChangedListener, componentName)
+
+            // Get initial sessions
+            val controllers = mediaSessionManager?.getActiveSessions(componentName)
+            updateActiveMediaController(controllers)
+        } catch (e: SecurityException) {
+            Log.e(TAG, "Notification listener permission not granted", e)
+        }
+    }
+
+    private fun updateActiveMediaController(controllers: List<MediaController>?) {
+        activeMediaController?.unregisterCallback(mediaControllerCallback)
+
+        if (!controllers.isNullOrEmpty()) {
+            activeMediaController = controllers.firstOrNull {
+                it.playbackState?.state == PlaybackState.STATE_PLAYING
+            } ?: controllers.first()
+
+            activeMediaController?.registerCallback(mediaControllerCallback)
+
+            // Trigger initial metadata
+            mediaControllerCallback.onMetadataChanged(activeMediaController?.metadata)
+        } else {
+            activeMediaController = null
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -88,17 +166,50 @@ class SdlService : Service() {
                         override fun onNotified(notification: RPCNotification) {
                             val onButtonPress = notification as OnButtonPress
                             Log.d(TAG, "Button pressed: ${onButtonPress.buttonName}")
+
+                            when (onButtonPress.buttonName) {
+                                ButtonName.SEEKRIGHT -> activeMediaController?.transportControls?.skipToNext()
+                                ButtonName.SEEKLEFT -> activeMediaController?.transportControls?.skipToPrevious()
+                                ButtonName.OK -> {
+                                    if (activeMediaController?.playbackState?.state == PlaybackState.STATE_PLAYING) {
+                                        activeMediaController?.transportControls?.pause()
+                                    } else {
+                                        activeMediaController?.transportControls?.play()
+                                    }
+                                }
+                                else -> {}
+                            }
+                        }
+                    })
+
+                    // Register voice commands listener
+                    sdlManager?.addOnRPCNotificationListener(FunctionID.ON_COMMAND, object : OnRPCNotificationListener() {
+                        override fun onNotified(notification: RPCNotification) {
+                            val onCommand = notification as OnCommand
+                            Log.d(TAG, "Voice command received: ${onCommand.cmdID}")
+
+                            when (onCommand.cmdID) {
+                                CMD_NEXT_ID -> activeMediaController?.transportControls?.skipToNext()
+                                CMD_PREV_ID -> activeMediaController?.transportControls?.skipToPrevious()
+                                CMD_PAUSE_ID -> activeMediaController?.transportControls?.pause()
+                                CMD_PLAY_ID -> activeMediaController?.transportControls?.play()
+                            }
                         }
                     })
 
                     sdlManager?.addOnRPCNotificationListener(FunctionID.ON_HMI_STATUS, object : OnRPCNotificationListener() {
                         override fun onNotified(notification: RPCNotification) {
                             val hmiStatus = notification as? OnHMIStatus ?: return
-                            if (hmiStatus.hmiLevel == HMILevel.HMI_FULL) {
+                            val previousLevel = currentHmiLevel
+                            currentHmiLevel = hmiStatus.hmiLevel
+
+                            if (currentHmiLevel == HMILevel.HMI_FULL && previousLevel != HMILevel.HMI_FULL) {
                                 sendSyncDisplayUpdate()
                             }
                         }
                     })
+
+                    registerVoiceCommands()
                 }
 
                 override fun onDestroy() {
@@ -132,10 +243,31 @@ class SdlService : Service() {
         return START_STICKY
     }
 
+    private fun registerVoiceCommands() {
+        val nextCmd = AddCommand().apply {
+            cmdID = CMD_NEXT_ID
+            vrCommands = listOf("Next", "Next track", "Дальше", "Следующий")
+        }
+        val prevCmd = AddCommand().apply {
+            cmdID = CMD_PREV_ID
+            vrCommands = listOf("Previous", "Previous track", "Назад", "Предыдущий")
+        }
+        val pauseCmd = AddCommand().apply {
+            cmdID = CMD_PAUSE_ID
+            vrCommands = listOf("Pause", "Stop", "Пауза", "Стоп")
+        }
+        val playCmd = AddCommand().apply {
+            cmdID = CMD_PLAY_ID
+            vrCommands = listOf("Play", "Resume", "Играть", "Старт")
+        }
+
+        sdlManager?.sendRPCs(listOf(nextCmd, prevCmd, pauseCmd, playCmd), null)
+    }
+
     private fun sendSyncDisplayUpdate() {
         val show = Show().apply {
-            mainField1 = "Ford Focus 3"
-            mainField2 = "Sync 1.1 Online"
+            mainField1 = currentTrackTitle
+            mainField2 = currentTrackArtist
             alignment = TextAlignment.CENTERED
             setOnRPCResponseListener(object : OnRPCResponseListener() {
                 override fun onResponse(correlationId: Int, response: RPCResponse) {
@@ -152,6 +284,10 @@ class SdlService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+
+        activeMediaController?.unregisterCallback(mediaControllerCallback)
+        mediaSessionManager?.removeOnActiveSessionsChangedListener(activeSessionsChangedListener)
+
         sdlManager?.dispose()
         sdlManager = null
     }

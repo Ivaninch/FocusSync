@@ -5,8 +5,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.view.View
+import android.widget.Button
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
@@ -24,6 +28,27 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         checkPermissionsAndStartService()
+        checkNotificationListenerAccess()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        checkNotificationListenerAccess()
+    }
+
+    private fun checkNotificationListenerAccess() {
+        val btnGrantNotification = findViewById<Button>(R.id.btnGrantNotification)
+        val isGranted = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
+
+        if (!isGranted) {
+            btnGrantNotification.visibility = View.VISIBLE
+            btnGrantNotification.setOnClickListener {
+                val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                startActivity(intent)
+            }
+        } else {
+            btnGrantNotification.visibility = View.GONE
+        }
     }
 
     private fun checkPermissionsAndStartService() {
