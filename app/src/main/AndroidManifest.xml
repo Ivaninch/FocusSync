@@ -27,11 +27,13 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
+        <!-- SdlRouterService must have android:exported="true" for Android 14+ compatibility -->
         <service
             android:name="com.smartdevicelink.transport.SdlRouterService"
             android:exported="true"
             android:process="com.smartdevicelink.router" />
 
+        <!-- SdlReceiver must have android:exported="true" for Android 14+ compatibility -->
         <receiver
             android:name=".SdlReceiver"
             android:exported="true">
