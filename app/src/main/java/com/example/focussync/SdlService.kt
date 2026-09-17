@@ -47,10 +47,6 @@ import android.os.Looper
 import com.smartdevicelink.proxy.rpc.Image
 import com.smartdevicelink.proxy.rpc.enums.ImageType
 
-enum class DisplayState {
-    MUSIC, NAVIGATION
-}
-
 class SdlService : Service() {
     private var sdlManager: SdlManager? = null
 
@@ -58,10 +54,13 @@ class SdlService : Service() {
     private var activeMediaController: MediaController? = null
     private var currentHmiLevel: HMILevel = HMILevel.HMI_NONE
 
-    private var currentTrackTitle: String = "Ford Focus 3"
-    private var currentTrackArtist: String = "Sync 1.1 Online"
+    private var currentTrackTitle: String = ""
+    private var currentTrackArtist: String = ""
 
-    private var currentState: DisplayState = DisplayState.MUSIC
+    private var isNavActive: Boolean = false
+    private var isMediaActive: Boolean = false
+    private var currentNavState: NavState? = null
+
     private val handler = Handler(Looper.getMainLooper())
     private var navTimeoutRunnable: Runnable? = null
 
@@ -73,16 +72,17 @@ class SdlService : Service() {
         override fun onMetadataChanged(metadata: MediaMetadata?) {
             super.onMetadataChanged(metadata)
             metadata?.let {
-                val title = it.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Unknown Title"
-                val artist = it.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "Unknown Artist"
+                val title = it.getString(MediaMetadata.METADATA_KEY_TITLE) ?: ""
+                val artist = it.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""
 
                 currentTrackTitle = if (title.length > 20) title.take(20) else title
-                DebugState.updatePlayer(currentTrackTitle, currentTrackArtist)
                 currentTrackArtist = artist
+                isMediaActive = currentTrackTitle.isNotEmpty() && currentTrackTitle != "Ford Focus 3"
 
-                if (currentHmiLevel == HMILevel.HMI_FULL && currentState == DisplayState.MUSIC) {
-                    sendSyncDisplayUpdate()
-                }
+                DebugState.updatePlayer(if (currentTrackTitle.isEmpty()) "Ford Focus 3" else currentTrackTitle,
+                                        if (currentTrackArtist.isEmpty()) "Sync 1.1 Online" else currentTrackArtist)
+
+                updateDisplay()
             }
         }
 
@@ -139,17 +139,22 @@ class SdlService : Service() {
         navTimeoutRunnable?.let { handler.removeCallbacks(it) }
 
         if (navState == null) {
-            currentState = DisplayState.MUSIC
-            if (currentHmiLevel == HMILevel.HMI_FULL) {
-                sendSyncDisplayUpdate()
-            }
+            isNavActive = false
+            currentNavState = null
+            updateDisplay()
             return
         }
 
-        currentState = DisplayState.NAVIGATION
-        if (currentHmiLevel == HMILevel.HMI_FULL) {
-            sendSyncNavUpdate(navState)
+        isNavActive = true
+        currentNavState = navState
+        updateDisplay()
+
+        navTimeoutRunnable = Runnable {
+            isNavActive = false
+            currentNavState = null
+            updateDisplay()
         }
+        handler.postDelayed(navTimeoutRunnable!!, 15000)
     }
 
     private fun setupMediaSessionManager() {
@@ -228,7 +233,7 @@ class SdlService : Service() {
                             DebugState.updateHmiLevel(currentHmiLevel.name)
 
                             if (currentHmiLevel == HMILevel.HMI_FULL && previousLevel != HMILevel.HMI_FULL) {
-                                sendSyncDisplayUpdate()
+                                updateDisplay()
 
                                 // Subscribe to buttons when HMI_FULL
                                 sdlManager?.sendRPC(SubscribeButton(ButtonName.SEEKRIGHT))
@@ -326,43 +331,51 @@ class SdlService : Service() {
         })
     }
 
-    private fun sendSyncDisplayUpdate() {
-        val show = Show().apply {
-            mainField1 = currentTrackTitle
-            mainField2 = currentTrackArtist
-            alignment = TextAlignment.CENTERED
-            setOnRPCResponseListener(object : OnRPCResponseListener() {
-                override fun onResponse(correlationId: Int, response: RPCResponse) {
-                    if (response.success == true) {
-                        Log.i(TAG, "Successfully sent Show RPC")
-                    } else {
-                        Log.e(TAG, "Failed to send Show RPC: ${response.info}")
-                    }
-                }
-            })
+    private fun updateDisplay() {
+        if (currentHmiLevel != HMILevel.HMI_FULL) return
+
+        val show = Show()
+        show.alignment = TextAlignment.CENTERED
+
+        var displayString = ""
+
+        if (isNavActive && currentNavState != null) {
+            val navState = currentNavState!!
+            val fullText = "${navState.distanceText} ${navState.streetOrAlert}".lowercase()
+
+            val arrow = when {
+                fullText.contains("налев") -> "<- "
+                fullText.contains("прав") -> "-> "
+                fullText.contains("разворот") -> "<U> "
+                else -> "^ "
+            }
+
+            show.mainField1 = (arrow + navState.distanceText).take(20)
+            show.mainField2 = navState.streetOrAlert.take(20)
+            show.graphic = Image("icon_${navState.maneuverType}", ImageType.DYNAMIC)
+
+            displayString = "Show: [${show.mainField1} | ${show.mainField2}]"
+        } else if (isMediaActive) {
+            show.mainField1 = currentTrackTitle
+            show.mainField2 = currentTrackArtist
+            displayString = "Show: [${show.mainField1} | ${show.mainField2}]"
+        } else {
+            show.mainField1 = "Ford Focus 3"
+            show.mainField2 = "Sync 1.1 Online"
+            displayString = "Show: [${show.mainField1} | ${show.mainField2}]"
         }
-        sdlManager?.sendRPC(show)
-    }
 
-    private fun sendSyncNavUpdate(navState: NavState) {
-        val show = Show().apply {
-            mainField1 = navState.distanceText
-            mainField2 = navState.streetOrAlert
-            alignment = TextAlignment.CENTERED
-
-            val iconName = "icon_${navState.maneuverType}"
-            graphic = Image(iconName, ImageType.DYNAMIC)
-
-            setOnRPCResponseListener(object : OnRPCResponseListener() {
-                override fun onResponse(correlationId: Int, response: RPCResponse) {
-                    if (response.success == true) {
-                        Log.i(TAG, "Successfully sent Nav Show RPC")
-                    } else {
-                        Log.e(TAG, "Failed to send Nav Show RPC: ${response.info}")
-                    }
+        show.setOnRPCResponseListener(object : OnRPCResponseListener() {
+            override fun onResponse(correlationId: Int, response: RPCResponse) {
+                if (response.success == true) {
+                    Log.i(TAG, "Successfully sent Show RPC")
+                } else {
+                    Log.e(TAG, "Failed to send Show RPC: ${response.info}")
                 }
-            })
-        }
+            }
+        })
+
+        DebugState.updateLastRpc(displayString)
         sdlManager?.sendRPC(show)
     }
 

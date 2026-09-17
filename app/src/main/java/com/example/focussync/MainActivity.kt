@@ -91,6 +91,14 @@ class MainActivity : ComponentActivity() {
                     Text(state.lastPressedButton)
                 }
             }
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("Last RPC Sent", style = MaterialTheme.typography.titleMedium)
+                    Text(state.lastRpcSent)
+                }
+            }
 
             if (!isNotificationGranted) {
                 Spacer(modifier = Modifier.height(16.dp))

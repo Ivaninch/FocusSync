@@ -8,7 +8,8 @@ data class DebugInfo(
     val lastNotificationText: String = "",
     val activePlayerTitle: String = "Ford Focus 3",
     val activePlayerArtist: String = "Sync 1.1 Online",
-    val lastPressedButton: String = "None"
+    val lastPressedButton: String = "None",
+    val lastRpcSent: String = "None"
 )
 
 object DebugState {
@@ -29,5 +30,10 @@ object DebugState {
     fun updateButton(button: String) {
         val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
         state.value = state.value.copy(lastPressedButton = "$button received at $time")
+    }
+
+    fun updateLastRpc(rpc: String) {
+        val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+        state.value = state.value.copy(lastRpcSent = "$rpc at $time")
     }
 }
