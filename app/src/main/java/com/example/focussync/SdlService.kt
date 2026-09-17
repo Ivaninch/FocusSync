@@ -268,6 +268,7 @@ class SdlService : Service() {
                             DebugState.updateHmiLevel(currentHmiLevel.name)
 
                             if (currentHmiLevel == HMILevel.HMI_FULL && previousLevel != HMILevel.HMI_FULL) {
+                                uploadManeuverIcons()
                                 updateDisplay()
 
                                 // Subscribe to buttons when HMI_FULL
@@ -295,7 +296,6 @@ class SdlService : Service() {
                     })
 
                     registerVoiceCommands()
-                    uploadManeuverIcons()
                 }
 
                 override fun onDestroy() {
@@ -357,7 +357,7 @@ class SdlService : Service() {
     private fun uploadManeuverIcons() {
         val icons = ManeuverIconGenerator.generateIcons(this)
         val artworks = icons.map { (name, file) ->
-            SdlArtwork("icon_$name", FileType.GRAPHIC_PNG, Uri.fromFile(file), true)
+            SdlArtwork(name, FileType.GRAPHIC_PNG, Uri.fromFile(file), true)
         }
 
         sdlManager?.fileManager?.uploadArtworks(artworks, object : MultipleFileCompletionListener {
@@ -392,18 +392,43 @@ class SdlService : Service() {
 
         when (currentDisplayMode) {
             DisplayMode.MUSIC -> {
+                show.graphic = Image("icon_music", ImageType.DYNAMIC)
                 show.mainField1 = displayTrackTitle
                 show.mainField2 = displayArtist
             }
             DisplayMode.NAVI -> {
                 val nav = NavigationRepository.navFlow.value
+                val iconName = if (nav != null) {
+                    val fullText = "${nav.distance} ${nav.street}".lowercase()
+                    when {
+                        fullText.contains("налев") -> "icon_turn_left"
+                        fullText.contains("прав") -> "icon_turn_right"
+                        fullText.contains("разворот") -> "icon_uturn"
+                        else -> "icon_straight"
+                    }
+                } else {
+                    "icon_straight"
+                }
+                show.graphic = Image(iconName, ImageType.DYNAMIC)
                 show.mainField1 = if (nav != null) nav.line1.take(20) else "Навигация"
                 show.mainField2 = if (nav != null) (if (nav.line2.isEmpty()) "Двигайтесь прямо" else nav.line2).take(20) else "Маршрут не задан"
             }
             DisplayMode.MIX -> {
                 val nav = NavigationRepository.navFlow.value
+                val iconName = if (nav != null) {
+                    val fullText = "${nav.distance} ${nav.street}".lowercase()
+                    when {
+                        fullText.contains("налев") -> "icon_turn_left"
+                        fullText.contains("прав") -> "icon_turn_right"
+                        fullText.contains("разворот") -> "icon_uturn"
+                        else -> "icon_straight"
+                    }
+                } else {
+                    "icon_music"
+                }
+                show.graphic = Image(iconName, ImageType.DYNAMIC)
                 show.mainField1 = displayTrackTitle
-                show.mainField2 = if (nav != null) "${nav.arrow}${nav.distance} ${nav.street}".take(20) else displayArtist
+                show.mainField2 = if (nav != null) "${nav.distance} ${nav.street}".take(20) else displayArtist
             }
         }
 

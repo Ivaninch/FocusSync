@@ -135,7 +135,7 @@ class MediaListenerService : NotificationListenerService() {
             var line2 = ""
 
             if (title.isNotEmpty() && text.isNotEmpty()) {
-                line1 = "$arrow $title".trim()
+                line1 = title.trim()
                 line2 = text
             } else if (text.isEmpty() && title.isNotEmpty()) {
                 val delimiters = listOf(":", ",", "ш.", "ул.")
@@ -157,26 +157,26 @@ class MediaListenerService : NotificationListenerService() {
                     val part1 = title.substring(0, splitIndex).trim(' ', ':', ',')
                     val part2 = title.substring(if (title.substring(splitIndex).startsWith(" ")) splitIndex + 1 else splitIndex).trim()
 
-                    line1 = "$arrow $part1".trim()
+                    line1 = part1.trim()
                     line2 = part2
                 } else {
                     // Try to split on words if it's too long
                     if (title.length > 20) {
                         val lastSpaceBefore20 = title.substring(0, 20).lastIndexOf(' ')
                         if (lastSpaceBefore20 != -1) {
-                            line1 = "$arrow ${title.substring(0, lastSpaceBefore20)}".trim()
+                            line1 = title.substring(0, lastSpaceBefore20).trim()
                             line2 = title.substring(lastSpaceBefore20 + 1).trim()
                         } else {
-                            line1 = "$arrow ${title.take(18)}".trim()
+                            line1 = title.take(18).trim()
                             line2 = title.drop(18).trim()
                         }
                     } else {
-                        line1 = "$arrow $title".trim()
+                        line1 = title.trim()
                         line2 = ""
                     }
                 }
             } else {
-                line1 = "$arrow $text".trim()
+                line1 = text.trim()
                 line2 = title
             }
 
