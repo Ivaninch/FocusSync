@@ -73,7 +73,7 @@ class MediaListenerService : NotificationListenerService() {
         super.onNotificationRemoved(sbn)
         sbn?.let {
             if (NAV_PACKAGES.contains(it.packageName)) {
-                NavigationStateManager.updateNavState(null)
+                NavigationRepository.navFlow.value = null
             }
         }
     }
@@ -84,14 +84,15 @@ class MediaListenerService : NotificationListenerService() {
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
 
         if (title.isNotEmpty() || text.isNotEmpty()) {
-            val navState = NavState(
-                distanceText = title,
-                maneuverType = "Вперед",
-                streetOrAlert = text,
-                distanceMeters = 0
-            )
+            val fullText = "$title $text".lowercase()
+            val arrow = when {
+                fullText.contains("налев") -> "<- "
+                fullText.contains("прав") -> "-> "
+                fullText.contains("разворот") -> "<U> "
+                else -> "^ "
+            }
+            NavigationRepository.navFlow.value = NavData(arrow, title, text)
             DebugState.updateNotification(title, text)
-            NavigationStateManager.updateNavState(navState)
         }
     }
 
