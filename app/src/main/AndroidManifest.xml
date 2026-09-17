@@ -24,6 +24,8 @@
             </intent-filter>
         </activity>
 
+        <activity android:name="com.smartdevicelink.managers.lockscreen.SDLLockScreenActivity" android:exported="false" />
+
         <service
             android:name=".SdlService"
             android:exported="false"

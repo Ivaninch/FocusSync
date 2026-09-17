@@ -13,7 +13,8 @@ class MediaListenerService : NotificationListenerService() {
         private val NAV_PACKAGES = setOf(
             "ru.yandex.yandexmaps",
             "ru.yandex.yandexnavi",
-            "ru.dublgis.dgismobile"
+            "ru.dublgis.dgismobile",
+            "ru.yandex.taxi"
         )
     }
 
@@ -39,7 +40,11 @@ class MediaListenerService : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         super.onNotificationRemoved(sbn)
-        // Optionally handle when navigation notification is cleared
+        sbn?.let {
+            if (NAV_PACKAGES.contains(it.packageName)) {
+                NavigationStateManager.updateNavState(null)
+            }
+        }
     }
 
     private fun parseNavigationNotification(notification: Notification) {
@@ -47,13 +52,14 @@ class MediaListenerService : NotificationListenerService() {
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString() ?: ""
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString() ?: ""
 
-        Log.d(TAG, "Nav Notification: Title='$title', Text='$text', SubText='$subText'")
+        Log.d(TAG, "Nav Notification: Title='$title', Text='$text', SubText='$subText', BigText='$bigText'")
 
-        val fullText = "$title $text $subText".lowercase()
+        val fullText = "$title $text $subText $bigText".lowercase()
 
         // 1. Extract Distance
-        val distanceInfo = extractDistance(fullText) ?: extractDistance(title) ?: extractDistance(text)
+        val distanceInfo = extractDistance(fullText)
 
         // 2. Maneuver Type
         val maneuverType = extractManeuver(fullText)
@@ -62,8 +68,9 @@ class MediaListenerService : NotificationListenerService() {
         val alert = extractAlert(fullText)
         val street = if (alert.isEmpty()) extractStreet(title, text) else alert
 
-        if (distanceInfo != null) {
-            val (distanceText, distanceMeters) = distanceInfo
+        if (distanceInfo != null || maneuverType.isNotEmpty() || fullText.contains("камера")) {
+            val distanceText = distanceInfo?.first ?: ""
+            val distanceMeters = distanceInfo?.second ?: 0
 
             // Generate a sensible maneuver text for display
             val maneuverText = maneuverType.ifEmpty { "Вперед" }
