@@ -146,6 +146,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             permissions.add(Manifest.permission.POST_NOTIFICATIONS)
         }
+        permissions.add(Manifest.permission.READ_CALENDAR)
 
         if (permissions.isNotEmpty()) {
             val missingPermissions = permissions.filter {

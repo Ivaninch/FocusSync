@@ -41,6 +41,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import com.smartdevicelink.proxy.rpc.listeners.OnRPCResponseListener
 import com.smartdevicelink.transport.BaseTransportConfig
 import com.smartdevicelink.transport.MultiplexTransportConfig
@@ -54,8 +55,15 @@ import android.os.Handler
 import android.os.Looper
 import com.smartdevicelink.proxy.rpc.Image
 import com.smartdevicelink.proxy.rpc.enums.ImageType
+import android.provider.CalendarContract
+import android.os.BatteryManager
+import android.content.IntentFilter
+import java.util.Calendar
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 
-enum class DisplayMode { MUSIC, NAVI, MIX }
+enum class DisplayMode { MUSIC, NAVI, MIX, BRIEFING }
 
 class SdlService : Service() {
     private var sdlManager: SdlManager? = null
@@ -69,6 +77,7 @@ class SdlService : Service() {
     private var isPlaying: Boolean = false
 
     private var currentDisplayMode: DisplayMode = DisplayMode.MUSIC
+    private var briefingJob: Job? = null
 
     private val serviceJob = Job()
     private val serviceScope = CoroutineScope(Dispatchers.Main + serviceJob)
@@ -269,7 +278,21 @@ class SdlService : Service() {
 
                             if (currentHmiLevel == HMILevel.HMI_FULL && previousLevel != HMILevel.HMI_FULL) {
                                 uploadManeuverIcons()
-                                updateDisplay()
+
+                                val now = Calendar.getInstance()
+                                val hour = now.get(Calendar.HOUR_OF_DAY)
+                                val isMorning = hour in 6..12
+                                val prefs = getSharedPreferences("FocusSyncPrefs", Context.MODE_PRIVATE)
+                                val lastDisconnectTimestamp = prefs.getLong("lastDisconnectTimestamp", 0L)
+                                val hoursSinceLastTrip = (System.currentTimeMillis() - lastDisconnectTimestamp) / (1000 * 60 * 60)
+                                val shouldShowBriefing = isMorning && (hoursSinceLastTrip >= 4 || lastDisconnectTimestamp == 0L)
+
+                                if (shouldShowBriefing) {
+                                    currentDisplayMode = DisplayMode.BRIEFING
+                                    showBriefing()
+                                } else {
+                                    updateDisplay()
+                                }
 
                                 // Subscribe to buttons when HMI_FULL
                                 sdlManager?.sendRPC(SubscribeButton(ButtonName.SEEKRIGHT))
@@ -300,6 +323,8 @@ class SdlService : Service() {
 
                 override fun onDestroy() {
                     Log.d(TAG, "SdlManager onDestroy")
+                    val prefs = getSharedPreferences("FocusSyncPrefs", Context.MODE_PRIVATE)
+                    prefs.edit().putLong("lastDisconnectTimestamp", System.currentTimeMillis()).apply()
                     this@SdlService.stopSelf()
                 }
 
@@ -331,6 +356,133 @@ class SdlService : Service() {
         }
 
         return START_STICKY
+    }
+
+    private fun showBriefing() {
+        if (currentHmiLevel != HMILevel.HMI_FULL) return
+
+        val calendarEvent = getNearestCalendarEvent()
+        val battery = getBatteryPercentage()
+        val weather = getWeatherString()
+
+        val line1: String
+        val line2: String
+
+        if (calendarEvent != null) {
+            val (title, time, location) = calendarEvent
+            line1 = "Встреча ${time} [${title.take(8)}]"
+            line2 = if (location.isNotEmpty()) location.take(20) else "${weather} | АКБ: ${battery}%"
+        } else {
+            line1 = "${weather} | Город".take(20)
+            line2 = "АКБ: ${battery}% | Без встреч".take(20)
+        }
+
+        val show = Show()
+        show.alignment = TextAlignment.CENTERED
+        show.mainField1 = line1
+        show.mainField2 = line2
+
+        val sbMusic = SoftButton().apply {
+            softButtonID = 101
+            text = "Музыка"
+            type = SoftButtonType.SBT_TEXT
+            systemAction = SystemAction.DEFAULT_ACTION
+            isHighlighted = false
+        }
+        val sbNavi = SoftButton().apply {
+            softButtonID = 102
+            text = "Нави"
+            type = SoftButtonType.SBT_TEXT
+            systemAction = SystemAction.DEFAULT_ACTION
+            isHighlighted = false
+        }
+        val sbMix = SoftButton().apply {
+            softButtonID = 103
+            text = "Микс"
+            type = SoftButtonType.SBT_TEXT
+            systemAction = SystemAction.DEFAULT_ACTION
+            isHighlighted = false
+        }
+
+        show.softButtons = listOf(sbMusic, sbNavi, sbMix)
+
+        show.setOnRPCResponseListener(object : OnRPCResponseListener() {
+            override fun onResponse(correlationId: Int, response: RPCResponse) {
+                if (response.success == true) {
+                    Log.i(TAG, "Successfully sent Briefing Show RPC")
+                } else {
+                    Log.e(TAG, "Failed to send Briefing Show RPC: ${response.info}")
+                }
+            }
+        })
+
+        DebugState.updateLastRpc("Show Briefing: [${show.mainField1} | ${show.mainField2}]")
+        sdlManager?.sendRPC(show)
+
+        briefingJob?.cancel()
+        briefingJob = serviceScope.launch {
+            delay(15000)
+            if (currentDisplayMode == DisplayMode.BRIEFING) {
+                currentDisplayMode = DisplayMode.MUSIC // Or fallback to default
+                updateDisplay()
+            }
+        }
+    }
+
+    private fun getNearestCalendarEvent(): Triple<String, String, String>? {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+
+        val now = Calendar.getInstance()
+        val endOfDay = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+        }
+
+        val projection = arrayOf(
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.EVENT_LOCATION
+        )
+
+        val uri = CalendarContract.Instances.CONTENT_URI.buildUpon()
+            .appendPath(now.timeInMillis.toString())
+            .appendPath(endOfDay.timeInMillis.toString())
+            .build()
+
+        val selection = "${CalendarContract.Instances.ALL_DAY} = ? AND ${CalendarContract.Instances.BEGIN} >= ?"
+        val selectionArgs = arrayOf("0", now.timeInMillis.toString())
+
+        contentResolver.query(uri, projection, selection, selectionArgs, "${CalendarContract.Instances.BEGIN} ASC")?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val title = cursor.getString(0) ?: ""
+                val begin = cursor.getLong(1)
+                val location = cursor.getString(2) ?: ""
+
+                val timeString = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(begin))
+                return Triple(title, timeString, location)
+            }
+        }
+        return null
+    }
+
+    private fun getBatteryPercentage(): Int {
+        val batteryStatus: Intent? = IntentFilter(Intent.ACTION_BATTERY_CHANGED).let { ifilter ->
+            this.registerReceiver(null, ifilter)
+        }
+        val level: Int = batteryStatus?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale: Int = batteryStatus?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        return if (level != -1 && scale != -1) {
+            (level * 100 / scale.toFloat()).toInt()
+        } else {
+            0
+        }
+    }
+
+    private fun getWeatherString(): String {
+        return "+1°C Ясно"
     }
 
     private fun registerVoiceCommands() {
@@ -428,6 +580,11 @@ class SdlService : Service() {
                     show.mainField2 = displayArtist
                 }
             }
+            DisplayMode.BRIEFING -> {
+                // If updateDisplay is called while in briefing mode, we typically just let showBriefing handle it,
+                // but to avoid overwriting, we just return here.
+                return
+            }
         }
 
         displayString = "Show: [${show.mainField1} | ${show.mainField2}]"
@@ -486,6 +643,9 @@ class SdlService : Service() {
 
     private fun handleCustomButton(customButtonID: Int?) {
         if (customButtonID == null) return
+        if (currentDisplayMode == DisplayMode.BRIEFING) {
+            briefingJob?.cancel()
+        }
         val newMode = when (customButtonID) {
             101 -> DisplayMode.MUSIC
             102 -> DisplayMode.NAVI
@@ -500,6 +660,12 @@ class SdlService : Service() {
 
     private fun handleButtonPress(buttonName: ButtonName) {
         DebugState.updateButton(buttonName.name)
+        if (currentDisplayMode == DisplayMode.BRIEFING) {
+            briefingJob?.cancel()
+            currentDisplayMode = DisplayMode.MUSIC // Switch back to default
+            updateDisplay()
+            return // Dismiss briefing on button press and don't execute media actions
+        }
         val command = when (buttonName) {
             ButtonName.SEEKRIGHT -> "NEXT"
             ButtonName.SEEKLEFT -> "PREV"
