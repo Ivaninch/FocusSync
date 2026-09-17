@@ -1,12 +1,29 @@
 package com.example.focussync
 
 import android.app.Notification
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
-import kotlin.math.roundToInt
+import android.view.KeyEvent
 
 class MediaListenerService : NotificationListenerService() {
+
+    private val commandReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val command = intent?.getStringExtra("COMMAND") ?: return
+            Log.d(TAG, "Received media command: $command")
+            executeFallbackChain(command)
+        }
+    }
 
     companion object {
         private const val TAG = "MediaListenerService"
@@ -16,6 +33,21 @@ class MediaListenerService : NotificationListenerService() {
             "ru.dublgis.dgismobile",
             "ru.yandex.taxi"
         )
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val filter = IntentFilter("com.example.focussync.ACTION_MEDIA_COMMAND")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(commandReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(commandReceiver, filter)
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        unregisterReceiver(commandReceiver)
     }
 
     override fun onListenerConnected() {
@@ -35,7 +67,6 @@ class MediaListenerService : NotificationListenerService() {
                 parseNavigationNotification(it.notification)
             }
         }
-        // Media session changes are handled via MediaSessionManager in SdlService.
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
@@ -51,94 +82,110 @@ class MediaListenerService : NotificationListenerService() {
         val extras = notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
-        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString() ?: ""
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString() ?: ""
 
-        Log.d(TAG, "Nav Notification: Title='$title', Text='$text', SubText='$subText', BigText='$bigText'")
+        val fullText = "$title $text".lowercase()
+        val containsDistanceUnit = listOf("км", "м", "m", "km").any { fullText.contains(it) }
 
-        val fullText = "$title $text $subText $bigText".lowercase()
+        if (title.isNotEmpty() || text.isNotEmpty()) {
+            if (containsDistanceUnit || title.isNotEmpty() || text.isNotEmpty()) {
+                val distanceText = if (listOf("км", "м", "m", "km").any { title.lowercase().contains(it) }) {
+                    "-> $title"
+                } else {
+                    title
+                }
 
-        // 1. Extract Distance
-        val distanceInfo = extractDistance(fullText)
+                val truncatedText = if (text.length > 20) text.substring(0, 20) else text
 
-        // 2. Maneuver Type
-        val maneuverType = extractManeuver(fullText)
-
-        // 3. Street / Alert
-        val alert = extractAlert(fullText)
-        val street = if (alert.isEmpty()) extractStreet(title, text) else alert
-
-        if (distanceInfo != null || maneuverType.isNotEmpty() || fullText.contains("камера")) {
-            val distanceText = distanceInfo?.first ?: ""
-            val distanceMeters = distanceInfo?.second ?: 0
-
-            // Generate a sensible maneuver text for display
-            val maneuverText = maneuverType.ifEmpty { "Вперед" }
-
-            val navState = NavState(
-                distanceText = distanceText,
-                maneuverType = maneuverText,
-                streetOrAlert = street,
-                distanceMeters = distanceMeters
-            )
-            Log.d(TAG, "Parsed NavState: $navState")
-            NavigationStateManager.updateNavState(navState)
-        }
-    }
-
-    private fun extractDistance(text: String): Pair<String, Int>? {
-        // Look for patterns like "300 м", "1.2 км", "1,2 км"
-        val regex = Regex("""(\d+([.,]\d+)?)\s*(км|м)""")
-        val match = regex.find(text)
-        if (match != null) {
-            val amountStr = match.groupValues[1].replace(',', '.')
-            val unit = match.groupValues[3]
-            try {
-                val amount = amountStr.toFloat()
-                val meters = if (unit == "км") (amount * 1000).roundToInt() else amount.roundToInt()
-                return Pair("${match.groupValues[1]} $unit", meters)
-            } catch (e: NumberFormatException) {
-                // Ignore
+                val navState = NavState(
+                    distanceText = distanceText,
+                    maneuverType = "Вперед",
+                    streetOrAlert = truncatedText,
+                    distanceMeters = 0
+                )
+                DebugState.updateNotification(title, text)
+                NavigationStateManager.updateNavState(navState)
             }
         }
-        return null
     }
 
-    private fun extractManeuver(text: String): String {
-        val textLower = text.lowercase()
-        return when {
-            textLower.contains("направо") || textLower.contains("поворот направо") -> "Направо"
-            textLower.contains("налево") || textLower.contains("поворот налево") -> "Налево"
-            textLower.contains("правее") || textLower.contains("держитесь правее") -> "Правее"
-            textLower.contains("левее") || textLower.contains("держитесь левее") -> "Левее"
-            textLower.contains("разворот") -> "Разворот"
-            textLower.contains("съезд") -> "Съезд"
-            textLower.contains("круговое") || textLower.contains("кольцо") -> "Круговое"
-            textLower.contains("прямо") -> "Вперед"
-            else -> ""
-        }
-    }
+    private fun executeFallbackChain(command: String) {
+        // 2. Secondary Fallback: Notification Action
+        try {
+            val activeNotifs = activeNotifications
+            if (activeNotifs != null) {
+                val mediaNotifs = activeNotifs.filter {
+                    it.packageName.contains("music", ignoreCase = true) ||
+                    it.packageName.contains("yandex", ignoreCase = true) ||
+                    it.packageName.contains("spotify", ignoreCase = true)
+                }
 
-    private fun extractAlert(text: String): String {
-        val textLower = text.lowercase()
-        if (textLower.contains("камера")) {
-            val speedRegex = Regex("""(\d+)\s*(км/ч|кмч)""")
-            val match = speedRegex.find(textLower)
-            if (match != null) {
-                return "Камера ${match.value}"
+                for (sbn in mediaNotifs) {
+                    val actions = sbn.notification.actions ?: continue
+                    for (action in actions) {
+                        val title = action.title?.toString()?.lowercase() ?: ""
+
+                        val isMatch = when (command) {
+                            "NEXT" -> title.contains("next") || title.contains("след")
+                            "PREV" -> title.contains("prev") || title.contains("пред")
+                            "PLAY_PAUSE" -> title.contains("play") || title.contains("pause") || title.contains("пауз") || title.contains("игр")
+                            else -> false
+                        }
+
+                        if (isMatch && action.actionIntent != null) {
+                            Log.d(TAG, "Executing secondary notification action: $title")
+                            action.actionIntent.send()
+                            return
+                        }
+                    }
+                }
             }
-            return "Камера"
+        } catch (e: Exception) {
+            Log.e(TAG, "Error executing secondary fallback", e)
         }
-        return ""
-    }
 
-    private fun extractStreet(title: String, text: String): String {
-        // Simple heuristic: if title is distance + maneuver, text is usually street.
-        // Or vice versa. Just return the longest one that doesn't just contain distance/maneuver.
-        if (text.length > title.length) {
-            // Very naive cleanup
-            return text.replace(Regex("""\d+([.,]\d+)?\s*(км|м)"""), "").trim()
+        // 3. Tertiary Fallback: MediaSessionManager
+        try {
+            val mediaSessionManager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            val componentName = ComponentName(this, MediaListenerService::class.java)
+            val controllers = mediaSessionManager.getActiveSessions(componentName)
+            val musicController = controllers.firstOrNull {
+                it.packageName.contains("music", ignoreCase = true) ||
+                it.packageName.contains("yandex", ignoreCase = true)
+            }
+
+            if (musicController != null) {
+                Log.d(TAG, "Executing tertiary MediaSession fallback")
+                when (command) {
+                    "NEXT" -> musicController.transportControls.skipToNext()
+                    "PREV" -> musicController.transportControls.skipToPrevious()
+                    "PLAY_PAUSE" -> {
+                        if (musicController.playbackState?.state == PlaybackState.STATE_PLAYING) {
+                            musicController.transportControls.pause()
+                        } else {
+                            musicController.transportControls.play()
+                        }
+                    }
+                }
+                return
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error executing tertiary fallback", e)
         }
-        return title.replace(Regex("""\d+([.,]\d+)?\s*(км|м)"""), "").trim()
+
+        // 4. Quaternary Fallback: AudioManager KeyEvents
+        try {
+            Log.d(TAG, "Executing quaternary AudioManager fallback")
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val keyCode = when (command) {
+                "NEXT" -> KeyEvent.KEYCODE_MEDIA_NEXT
+                "PREV" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                "PLAY_PAUSE" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                else -> return
+            }
+            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        } catch (e: Exception) {
+            Log.e(TAG, "Error executing quaternary fallback", e)
+        }
     }
 }
