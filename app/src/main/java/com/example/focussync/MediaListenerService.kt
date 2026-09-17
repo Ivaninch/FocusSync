@@ -83,28 +83,15 @@ class MediaListenerService : NotificationListenerService() {
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
 
-        val fullText = "$title $text".lowercase()
-        val containsDistanceUnit = listOf("км", "м", "m", "km").any { fullText.contains(it) }
-
         if (title.isNotEmpty() || text.isNotEmpty()) {
-            if (containsDistanceUnit || title.isNotEmpty() || text.isNotEmpty()) {
-                val distanceText = if (listOf("км", "м", "m", "km").any { title.lowercase().contains(it) }) {
-                    "-> $title"
-                } else {
-                    title
-                }
-
-                val truncatedText = if (text.length > 20) text.substring(0, 20) else text
-
-                val navState = NavState(
-                    distanceText = distanceText,
-                    maneuverType = "Вперед",
-                    streetOrAlert = truncatedText,
-                    distanceMeters = 0
-                )
-                DebugState.updateNotification(title, text)
-                NavigationStateManager.updateNavState(navState)
-            }
+            val navState = NavState(
+                distanceText = title,
+                maneuverType = "Вперед",
+                streetOrAlert = text,
+                distanceMeters = 0
+            )
+            DebugState.updateNotification(title, text)
+            NavigationStateManager.updateNavState(navState)
         }
     }
 
