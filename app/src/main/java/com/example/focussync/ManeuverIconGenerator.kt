@@ -17,14 +17,13 @@ object ManeuverIconGenerator {
         val icons = mutableListOf<Pair<String, File>>()
 
         val maneuvers = listOf(
-            "Вперед" to { canvas: Canvas, paint: Paint -> drawArrowStraight(canvas, paint) },
-            "Направо" to { canvas: Canvas, paint: Paint -> drawArrowRight(canvas, paint) },
-            "Налево" to { canvas: Canvas, paint: Paint -> drawArrowLeft(canvas, paint) },
-            "Правее" to { canvas: Canvas, paint: Paint -> drawArrowSlightRight(canvas, paint) },
-            "Левее" to { canvas: Canvas, paint: Paint -> drawArrowSlightLeft(canvas, paint) },
-            "Разворот" to { canvas: Canvas, paint: Paint -> drawArrowUTurn(canvas, paint) },
-            "Съезд" to { canvas: Canvas, paint: Paint -> drawArrowSlightRight(canvas, paint) },
-            "Круговое" to { canvas: Canvas, paint: Paint -> drawArrowCircle(canvas, paint) }
+            "straight" to { canvas: Canvas, paint: Paint -> drawArrowStraight(canvas, paint) },
+            "turn_right" to { canvas: Canvas, paint: Paint -> drawArrowRight(canvas, paint) },
+            "turn_left" to { canvas: Canvas, paint: Paint -> drawArrowLeft(canvas, paint) },
+            "slight_right" to { canvas: Canvas, paint: Paint -> drawArrowSlightRight(canvas, paint) },
+            "slight_left" to { canvas: Canvas, paint: Paint -> drawArrowSlightLeft(canvas, paint) },
+            "uturn" to { canvas: Canvas, paint: Paint -> drawArrowUTurn(canvas, paint) },
+            "music" to { canvas: Canvas, paint: Paint -> drawMusicNote(canvas, paint) }
         )
 
         val uniqueManeuvers = maneuvers.distinctBy { it.first }
@@ -32,7 +31,7 @@ object ManeuverIconGenerator {
         for ((name, drawAction) in uniqueManeuvers) {
             val bitmap = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
-            canvas.drawColor(Color.BLACK)
+            canvas.drawColor(Color.TRANSPARENT)
 
             val paint = Paint().apply {
                 color = Color.WHITE
@@ -49,7 +48,7 @@ object ManeuverIconGenerator {
             FileOutputStream(file).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
-            icons.add(name to file)
+            icons.add("icon_$name" to file)
         }
 
         return icons
@@ -122,7 +121,21 @@ object ManeuverIconGenerator {
         canvas.drawPath(path, paint)
     }
 
-    private fun drawArrowCircle(canvas: Canvas, paint: Paint) {
-        canvas.drawCircle(50f, 50f, 30f, paint)
+    private fun drawMusicNote(canvas: Canvas, paint: Paint) {
+        val path = Path()
+        // Stem and flag
+        path.moveTo(60f, 70f)
+        path.lineTo(60f, 20f)
+        path.lineTo(80f, 30f)
+        path.moveTo(60f, 40f)
+        path.lineTo(80f, 50f)
+
+        // Note head (filled circle)
+        val oldStyle = paint.style
+        paint.style = Paint.Style.FILL_AND_STROKE
+        canvas.drawCircle(45f, 70f, 15f, paint)
+        paint.style = oldStyle
+
+        canvas.drawPath(path, paint)
     }
 }
