@@ -48,6 +48,7 @@ import com.smartdevicelink.util.SystemInfo
 import android.net.Uri
 import com.smartdevicelink.managers.file.filetypes.SdlArtwork
 import com.smartdevicelink.managers.file.MultipleFileCompletionListener
+import android.service.notification.NotificationListenerService
 import java.util.Vector
 import android.os.Handler
 import android.os.Looper
@@ -182,6 +183,15 @@ class SdlService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!MediaListenerService.isConnected) {
+            try {
+                val componentName = ComponentName(this, MediaListenerService::class.java)
+                NotificationListenerService.requestRebind(componentName)
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+
         if (sdlManager == null) {
             val appType = Vector<AppHMIType>()
             appType.add(AppHMIType.MEDIA)
