@@ -77,6 +77,7 @@ class SdlService : Service() {
                 val artist = it.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "Unknown Artist"
 
                 currentTrackTitle = if (title.length > 20) title.take(20) else title
+                DebugState.updatePlayer(currentTrackTitle, currentTrackArtist)
                 currentTrackArtist = artist
 
                 if (currentHmiLevel == HMILevel.HMI_FULL && currentState == DisplayState.MUSIC) {
@@ -135,9 +136,10 @@ class SdlService : Service() {
     }
 
     private fun handleNavigationUpdate(navState: NavState?) {
+        navTimeoutRunnable?.let { handler.removeCallbacks(it) }
+
         if (navState == null) {
             currentState = DisplayState.MUSIC
-            navTimeoutRunnable?.let { handler.removeCallbacks(it) }
             if (currentHmiLevel == HMILevel.HMI_FULL) {
                 sendSyncDisplayUpdate()
             }
@@ -145,21 +147,9 @@ class SdlService : Service() {
         }
 
         currentState = DisplayState.NAVIGATION
-
-        navTimeoutRunnable?.let { handler.removeCallbacks(it) }
-
         if (currentHmiLevel == HMILevel.HMI_FULL) {
             sendSyncNavUpdate(navState)
         }
-
-        val runnable = Runnable {
-            currentState = DisplayState.MUSIC
-            if (currentHmiLevel == HMILevel.HMI_FULL) {
-                sendSyncDisplayUpdate()
-            }
-        }
-        navTimeoutRunnable = runnable
-        handler.postDelayed(runnable, 10000)
     }
 
     private fun setupMediaSessionManager() {
@@ -205,28 +195,13 @@ class SdlService : Service() {
                     Log.d(TAG, "SdlManager onStart")
 
                     // Subscribe to buttons
-                    sdlManager?.sendRPC(SubscribeButton(ButtonName.OK))
-                    sdlManager?.sendRPC(SubscribeButton(ButtonName.SEEKLEFT))
-                    sdlManager?.sendRPC(SubscribeButton(ButtonName.SEEKRIGHT))
 
                     // Add listeners for button presses
                     sdlManager?.addOnRPCNotificationListener(FunctionID.ON_BUTTON_PRESS, object : OnRPCNotificationListener() {
                         override fun onNotified(notification: RPCNotification) {
                             val onButtonPress = notification as OnButtonPress
-                            Log.d(TAG, "Button pressed: ${onButtonPress.buttonName}")
-
-                            when (onButtonPress.buttonName) {
-                                ButtonName.SEEKRIGHT -> activeMediaController?.transportControls?.skipToNext()
-                                ButtonName.SEEKLEFT -> activeMediaController?.transportControls?.skipToPrevious()
-                                ButtonName.OK -> {
-                                    if (activeMediaController?.playbackState?.state == PlaybackState.STATE_PLAYING) {
-                                        activeMediaController?.transportControls?.pause()
-                                    } else {
-                                        activeMediaController?.transportControls?.play()
-                                    }
-                                }
-                                else -> {}
-                            }
+                            Log.d(TAG, "Button press received (short/long): ${onButtonPress.buttonPressMode}")
+                            // We process the actual track skipping in ON_BUTTON_EVENT (BUTTONUP) to prevent double-skipping.
                         }
                     })
 
@@ -250,9 +225,26 @@ class SdlService : Service() {
                             val hmiStatus = notification as? OnHMIStatus ?: return
                             val previousLevel = currentHmiLevel
                             currentHmiLevel = hmiStatus.hmiLevel
+                            DebugState.updateHmiLevel(currentHmiLevel.name)
 
                             if (currentHmiLevel == HMILevel.HMI_FULL && previousLevel != HMILevel.HMI_FULL) {
                                 sendSyncDisplayUpdate()
+
+                                // Subscribe to buttons when HMI_FULL
+                                sdlManager?.sendRPC(SubscribeButton(ButtonName.SEEKRIGHT))
+                                sdlManager?.sendRPC(SubscribeButton(ButtonName.SEEKLEFT))
+                                sdlManager?.sendRPC(SubscribeButton(ButtonName.OK))
+                            }
+                        }
+                    })
+
+                    // Add listener for button events (BUTTONUP)
+                    sdlManager?.addOnRPCNotificationListener(FunctionID.ON_BUTTON_EVENT, object : OnRPCNotificationListener() {
+                        override fun onNotified(notification: RPCNotification) {
+                            val onButtonEvent = notification as com.smartdevicelink.proxy.rpc.OnButtonEvent
+                            if (onButtonEvent.buttonEventMode == com.smartdevicelink.proxy.rpc.enums.ButtonEventMode.BUTTONUP) {
+                                Log.d(TAG, "Button event (BUTTONUP): ${onButtonEvent.buttonName}")
+                                handleButtonPress(onButtonEvent.buttonName)
                             }
                         }
                     })
@@ -354,7 +346,7 @@ class SdlService : Service() {
 
     private fun sendSyncNavUpdate(navState: NavState) {
         val show = Show().apply {
-            mainField1 = "${navState.distanceText} ${navState.maneuverType}"
+            mainField1 = navState.distanceText
             mainField2 = navState.streetOrAlert
             alignment = TextAlignment.CENTERED
 
@@ -386,5 +378,50 @@ class SdlService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? {
         return null
+    }
+
+    private fun handleButtonPress(buttonName: ButtonName) {
+        DebugState.updateButton(buttonName.name)
+        val command = when (buttonName) {
+            ButtonName.SEEKRIGHT -> "NEXT"
+            ButtonName.SEEKLEFT -> "PREV"
+            ButtonName.OK -> "PLAY_PAUSE"
+            else -> return
+        }
+
+        var handled = false
+
+        // 1. Primary: activeMediaController
+        if (activeMediaController != null) {
+            when (command) {
+                "NEXT" -> activeMediaController?.transportControls?.skipToNext()
+                "PREV" -> activeMediaController?.transportControls?.skipToPrevious()
+                "PLAY_PAUSE" -> {
+                    if (activeMediaController?.playbackState?.state == PlaybackState.STATE_PLAYING) {
+                        activeMediaController?.transportControls?.pause()
+                    } else {
+                        activeMediaController?.transportControls?.play()
+                    }
+                }
+            }
+            handled = true
+        }
+
+        // 2. Secondary: Broadcast to MediaListenerService
+        if (!handled) {
+            val intent = Intent("com.example.focussync.ACTION_MEDIA_COMMAND")
+            intent.putExtra("COMMAND", command)
+            intent.setPackage(packageName)
+            sendBroadcast(intent)
+            handled = true // Assume broadcast will handle it
+        }
+
+        // 2, 3, 4 Fallbacks are handled in MediaListenerService via Broadcast
+        if (!handled) {
+            val intent = Intent("com.example.focussync.ACTION_MEDIA_COMMAND")
+            intent.putExtra("COMMAND", command)
+            intent.setPackage(packageName)
+            sendBroadcast(intent)
+        }
     }
 }
