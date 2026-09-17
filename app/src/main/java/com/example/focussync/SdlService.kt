@@ -134,25 +134,32 @@ class SdlService : Service() {
         }
     }
 
-    private fun handleNavigationUpdate(navState: NavState) {
-        if (navState.distanceMeters <= 400 || navState.streetOrAlert.lowercase().contains("камера")) {
-            currentState = DisplayState.NAVIGATION
-
+    private fun handleNavigationUpdate(navState: NavState?) {
+        if (navState == null) {
+            currentState = DisplayState.MUSIC
             navTimeoutRunnable?.let { handler.removeCallbacks(it) }
-
             if (currentHmiLevel == HMILevel.HMI_FULL) {
-                sendSyncNavUpdate(navState)
+                sendSyncDisplayUpdate()
             }
-
-            val runnable = Runnable {
-                currentState = DisplayState.MUSIC
-                if (currentHmiLevel == HMILevel.HMI_FULL) {
-                    sendSyncDisplayUpdate()
-                }
-            }
-            navTimeoutRunnable = runnable
-            handler.postDelayed(runnable, 7000)
+            return
         }
+
+        currentState = DisplayState.NAVIGATION
+
+        navTimeoutRunnable?.let { handler.removeCallbacks(it) }
+
+        if (currentHmiLevel == HMILevel.HMI_FULL) {
+            sendSyncNavUpdate(navState)
+        }
+
+        val runnable = Runnable {
+            currentState = DisplayState.MUSIC
+            if (currentHmiLevel == HMILevel.HMI_FULL) {
+                sendSyncDisplayUpdate()
+            }
+        }
+        navTimeoutRunnable = runnable
+        handler.postDelayed(runnable, 10000)
     }
 
     private fun setupMediaSessionManager() {
@@ -277,6 +284,10 @@ class SdlService : Service() {
             builder.setTransportType(transport)
             builder.setShortAppName("FocusSync")
             builder.setLanguage(Language.EN_US)
+
+            val lockScreenConfig = com.smartdevicelink.managers.lockscreen.LockScreenConfig()
+            lockScreenConfig.setDisplayMode(com.smartdevicelink.managers.lockscreen.LockScreenConfig.DISPLAY_MODE_NEVER)
+            builder.setLockScreenConfig(lockScreenConfig)
 
             sdlManager = builder.build()
             sdlManager?.start()

@@ -8,9 +8,9 @@ data class NavState(
 )
 
 object NavigationStateManager {
-    var navigationUpdateListener: ((NavState) -> Unit)? = null
+    var navigationUpdateListener: ((NavState?) -> Unit)? = null
 
-    fun updateNavState(state: NavState) {
+    fun updateNavState(state: NavState?) {
         navigationUpdateListener?.invoke(state)
     }
 }
