@@ -66,6 +66,7 @@ class SdlService : Service() {
 
     private var currentTrackTitle: String = ""
     private var currentTrackArtist: String = ""
+    private var isPlaying: Boolean = false
 
     private var currentDisplayMode: DisplayMode = DisplayMode.MUSIC
 
@@ -83,16 +84,18 @@ class SdlService : Service() {
                 val title = it.getString(MediaMetadata.METADATA_KEY_TITLE) ?: ""
                 val artist = it.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""
 
-                val newTitle = title.take(20)
-                if (currentTrackTitle != newTitle || currentTrackArtist != artist) {
-                    currentTrackTitle = newTitle
-                    currentTrackArtist = artist
+                if (title.isNotEmpty() || artist.isNotEmpty()) {
+                    val newTitle = title.take(20)
+                    if (currentTrackTitle != newTitle || currentTrackArtist != artist) {
+                        currentTrackTitle = newTitle
+                        currentTrackArtist = artist
 
-                    DebugState.updatePlayer(if (currentTrackTitle.isEmpty()) "Ford Focus 3" else currentTrackTitle,
-                                            if (currentTrackArtist.isEmpty()) "Sync 1.1 Online" else currentTrackArtist)
+                        DebugState.updatePlayer(if (currentTrackTitle.isEmpty()) "Ford Focus 3" else currentTrackTitle,
+                                                if (currentTrackArtist.isEmpty()) "Sync 1.1 Online" else currentTrackArtist)
 
-                    if (currentDisplayMode == DisplayMode.MUSIC || currentDisplayMode == DisplayMode.MIX) {
-                        updateDisplay()
+                        if (currentDisplayMode == DisplayMode.MUSIC || currentDisplayMode == DisplayMode.MIX) {
+                            updateDisplay()
+                        }
                     }
                 }
             }
@@ -100,7 +103,13 @@ class SdlService : Service() {
 
         override fun onPlaybackStateChanged(state: PlaybackState?) {
             super.onPlaybackStateChanged(state)
-            // Can be used to update play/pause UI if needed
+            val wasPlaying = isPlaying
+            isPlaying = state?.state == PlaybackState.STATE_PLAYING
+            if (wasPlaying != isPlaying) {
+                if (currentDisplayMode == DisplayMode.MUSIC || currentDisplayMode == DisplayMode.MIX) {
+                    updateDisplay()
+                }
+            }
         }
     }
 
@@ -146,6 +155,26 @@ class SdlService : Service() {
             NavigationRepository.navFlow.collect { navData ->
                 if (currentDisplayMode == DisplayMode.NAVI || currentDisplayMode == DisplayMode.MIX) {
                     updateDisplay()
+                }
+            }
+        }
+
+        serviceScope.launch {
+            MediaMetadataRepository.mediaFlow.collect { mediaData ->
+                if (mediaData != null && activeMediaController == null) {
+                    val newTitle = mediaData.title.take(20)
+                    if (currentTrackTitle != newTitle || currentTrackArtist != mediaData.artist || isPlaying != mediaData.isPlaying) {
+                        currentTrackTitle = newTitle
+                        currentTrackArtist = mediaData.artist
+                        isPlaying = mediaData.isPlaying
+
+                        DebugState.updatePlayer(if (currentTrackTitle.isEmpty()) "Ford Focus 3" else currentTrackTitle,
+                                                if (currentTrackArtist.isEmpty()) "Sync 1.1 Online" else currentTrackArtist)
+
+                        if (currentDisplayMode == DisplayMode.MUSIC || currentDisplayMode == DisplayMode.MIX) {
+                            updateDisplay()
+                        }
+                    }
                 }
             }
         }
@@ -350,20 +379,31 @@ class SdlService : Service() {
 
         var displayString = ""
 
+        val displayTrackTitle = if (currentTrackTitle.isEmpty()) {
+            "Ford Focus 3"
+        } else {
+            if (isPlaying || activeMediaController?.playbackState?.state == PlaybackState.STATE_PLAYING) {
+                currentTrackTitle.take(20)
+            } else {
+                ("[II] " + currentTrackTitle).take(20)
+            }
+        }
+        val displayArtist = if (currentTrackArtist.isEmpty()) "Sync 1.1 Online" else currentTrackArtist.take(20)
+
         when (currentDisplayMode) {
             DisplayMode.MUSIC -> {
-                show.mainField1 = if (currentTrackTitle.isEmpty()) "Ford Focus 3" else currentTrackTitle.take(20)
-                show.mainField2 = if (currentTrackArtist.isEmpty()) "Sync 1.1 Online" else currentTrackArtist.take(20)
+                show.mainField1 = displayTrackTitle
+                show.mainField2 = displayArtist
             }
             DisplayMode.NAVI -> {
                 val nav = NavigationRepository.navFlow.value
-                show.mainField1 = (if (nav != null) "${nav.arrow}${nav.distance}" else "Навигация").take(20)
-                show.mainField2 = (nav?.street ?: "Маршрут не задан").take(20)
+                show.mainField1 = if (nav != null) nav.line1.take(20) else "Навигация"
+                show.mainField2 = if (nav != null) (if (nav.line2.isEmpty()) "Двигайтесь прямо" else nav.line2).take(20) else "Маршрут не задан"
             }
             DisplayMode.MIX -> {
                 val nav = NavigationRepository.navFlow.value
-                show.mainField1 = if (currentTrackTitle.isEmpty()) "Ford Focus 3" else currentTrackTitle.take(20)
-                show.mainField2 = (if (nav != null) "${nav.arrow}${nav.distance} ${nav.street}" else (if (currentTrackArtist.isEmpty()) "Sync 1.1 Online" else currentTrackArtist)).take(20)
+                show.mainField1 = displayTrackTitle
+                show.mainField2 = if (nav != null) "${nav.arrow}${nav.distance} ${nav.street}".take(20) else displayArtist
             }
         }
 
