@@ -33,7 +33,14 @@ import com.smartdevicelink.proxy.rpc.enums.FileType
 import com.smartdevicelink.proxy.rpc.enums.HMILevel
 import com.smartdevicelink.proxy.rpc.enums.Language
 import com.smartdevicelink.proxy.rpc.enums.TextAlignment
+import com.smartdevicelink.proxy.rpc.SoftButton
+import com.smartdevicelink.proxy.rpc.enums.SoftButtonType
+import com.smartdevicelink.proxy.rpc.enums.SystemAction
 import com.smartdevicelink.proxy.rpc.listeners.OnRPCNotificationListener
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import com.smartdevicelink.proxy.rpc.listeners.OnRPCResponseListener
 import com.smartdevicelink.transport.BaseTransportConfig
 import com.smartdevicelink.transport.MultiplexTransportConfig
@@ -47,6 +54,8 @@ import android.os.Looper
 import com.smartdevicelink.proxy.rpc.Image
 import com.smartdevicelink.proxy.rpc.enums.ImageType
 
+enum class DisplayMode { MUSIC, NAVI, MIX }
+
 class SdlService : Service() {
     private var sdlManager: SdlManager? = null
 
@@ -57,12 +66,10 @@ class SdlService : Service() {
     private var currentTrackTitle: String = ""
     private var currentTrackArtist: String = ""
 
-    private var isNavActive: Boolean = false
-    private var isMediaActive: Boolean = false
-    private var currentNavState: NavState? = null
+    private var currentDisplayMode: DisplayMode = DisplayMode.MUSIC
 
-    private val handler = Handler(Looper.getMainLooper())
-    private var navTimeoutRunnable: Runnable? = null
+    private val serviceJob = Job()
+    private val serviceScope = CoroutineScope(Dispatchers.Main + serviceJob)
 
     private val activeSessionsChangedListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
         updateActiveMediaController(controllers)
@@ -75,14 +82,18 @@ class SdlService : Service() {
                 val title = it.getString(MediaMetadata.METADATA_KEY_TITLE) ?: ""
                 val artist = it.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""
 
-                currentTrackTitle = if (title.length > 20) title.take(20) else title
-                currentTrackArtist = artist
-                isMediaActive = currentTrackTitle.isNotEmpty() && currentTrackTitle != "Ford Focus 3"
+                val newTitle = title.take(20)
+                if (currentTrackTitle != newTitle || currentTrackArtist != artist) {
+                    currentTrackTitle = newTitle
+                    currentTrackArtist = artist
 
-                DebugState.updatePlayer(if (currentTrackTitle.isEmpty()) "Ford Focus 3" else currentTrackTitle,
-                                        if (currentTrackArtist.isEmpty()) "Sync 1.1 Online" else currentTrackArtist)
+                    DebugState.updatePlayer(if (currentTrackTitle.isEmpty()) "Ford Focus 3" else currentTrackTitle,
+                                            if (currentTrackArtist.isEmpty()) "Sync 1.1 Online" else currentTrackArtist)
 
-                updateDisplay()
+                    if (currentDisplayMode == DisplayMode.MUSIC || currentDisplayMode == DisplayMode.MIX) {
+                        updateDisplay()
+                    }
+                }
             }
         }
 
@@ -130,31 +141,13 @@ class SdlService : Service() {
 
         setupMediaSessionManager()
 
-        NavigationStateManager.navigationUpdateListener = { navState ->
-            handleNavigationUpdate(navState)
+        serviceScope.launch {
+            NavigationRepository.navFlow.collect { navData ->
+                if (currentDisplayMode == DisplayMode.NAVI || currentDisplayMode == DisplayMode.MIX) {
+                    updateDisplay()
+                }
+            }
         }
-    }
-
-    private fun handleNavigationUpdate(navState: NavState?) {
-        navTimeoutRunnable?.let { handler.removeCallbacks(it) }
-
-        if (navState == null) {
-            isNavActive = false
-            currentNavState = null
-            updateDisplay()
-            return
-        }
-
-        isNavActive = true
-        currentNavState = navState
-        updateDisplay()
-
-        navTimeoutRunnable = Runnable {
-            isNavActive = false
-            currentNavState = null
-            updateDisplay()
-        }
-        handler.postDelayed(navTimeoutRunnable!!, 15000)
     }
 
     private fun setupMediaSessionManager() {
@@ -206,6 +199,9 @@ class SdlService : Service() {
                         override fun onNotified(notification: RPCNotification) {
                             val onButtonPress = notification as OnButtonPress
                             Log.d(TAG, "Button press received (short/long): ${onButtonPress.buttonPressMode}")
+                            if (onButtonPress.buttonName == ButtonName.CUSTOM_BUTTON) {
+                                handleCustomButton(onButtonPress.customButtonID)
+                            }
                             // We process the actual track skipping in ON_BUTTON_EVENT (BUTTONUP) to prevent double-skipping.
                         }
                     })
@@ -239,6 +235,7 @@ class SdlService : Service() {
                                 sdlManager?.sendRPC(SubscribeButton(ButtonName.SEEKRIGHT))
                                 sdlManager?.sendRPC(SubscribeButton(ButtonName.SEEKLEFT))
                                 sdlManager?.sendRPC(SubscribeButton(ButtonName.OK))
+                                sdlManager?.sendRPC(SubscribeButton(ButtonName.CUSTOM_BUTTON))
                             }
                         }
                     })
@@ -249,7 +246,11 @@ class SdlService : Service() {
                             val onButtonEvent = notification as com.smartdevicelink.proxy.rpc.OnButtonEvent
                             if (onButtonEvent.buttonEventMode == com.smartdevicelink.proxy.rpc.enums.ButtonEventMode.BUTTONUP) {
                                 Log.d(TAG, "Button event (BUTTONUP): ${onButtonEvent.buttonName}")
-                                handleButtonPress(onButtonEvent.buttonName)
+                                if (onButtonEvent.buttonName == ButtonName.CUSTOM_BUTTON) {
+                                    handleCustomButton(onButtonEvent.customButtonID)
+                                } else {
+                                    handleButtonPress(onButtonEvent.buttonName)
+                                }
                             }
                         }
                     })
@@ -339,31 +340,48 @@ class SdlService : Service() {
 
         var displayString = ""
 
-        if (isNavActive && currentNavState != null) {
-            val navState = currentNavState!!
-            val fullText = "${navState.distanceText} ${navState.streetOrAlert}".lowercase()
-
-            val arrow = when {
-                fullText.contains("налев") -> "<- "
-                fullText.contains("прав") -> "-> "
-                fullText.contains("разворот") -> "<U> "
-                else -> "^ "
+        when (currentDisplayMode) {
+            DisplayMode.MUSIC -> {
+                show.mainField1 = if (currentTrackTitle.isEmpty()) "Ford Focus 3" else currentTrackTitle.take(20)
+                show.mainField2 = if (currentTrackArtist.isEmpty()) "Sync 1.1 Online" else currentTrackArtist.take(20)
             }
-
-            show.mainField1 = (arrow + navState.distanceText).take(20)
-            show.mainField2 = navState.streetOrAlert.take(20)
-            show.graphic = Image("icon_${navState.maneuverType}", ImageType.DYNAMIC)
-
-            displayString = "Show: [${show.mainField1} | ${show.mainField2}]"
-        } else if (isMediaActive) {
-            show.mainField1 = currentTrackTitle
-            show.mainField2 = currentTrackArtist
-            displayString = "Show: [${show.mainField1} | ${show.mainField2}]"
-        } else {
-            show.mainField1 = "Ford Focus 3"
-            show.mainField2 = "Sync 1.1 Online"
-            displayString = "Show: [${show.mainField1} | ${show.mainField2}]"
+            DisplayMode.NAVI -> {
+                val nav = NavigationRepository.navFlow.value
+                show.mainField1 = (if (nav != null) "${nav.arrow}${nav.distance}" else "Навигация").take(20)
+                show.mainField2 = (nav?.street ?: "Маршрут не задан").take(20)
+            }
+            DisplayMode.MIX -> {
+                val nav = NavigationRepository.navFlow.value
+                show.mainField1 = if (currentTrackTitle.isEmpty()) "Ford Focus 3" else currentTrackTitle.take(20)
+                show.mainField2 = (if (nav != null) "${nav.arrow}${nav.distance} ${nav.street}" else (if (currentTrackArtist.isEmpty()) "Sync 1.1 Online" else currentTrackArtist)).take(20)
+            }
         }
+
+        displayString = "Show: [${show.mainField1} | ${show.mainField2}]"
+
+        val sbMusic = SoftButton().apply {
+            softButtonID = 101
+            text = "Музыка"
+            type = SoftButtonType.SBT_TEXT
+            systemAction = SystemAction.DEFAULT_ACTION
+            isHighlighted = (currentDisplayMode == DisplayMode.MUSIC)
+        }
+        val sbNavi = SoftButton().apply {
+            softButtonID = 102
+            text = "Нави"
+            type = SoftButtonType.SBT_TEXT
+            systemAction = SystemAction.DEFAULT_ACTION
+            isHighlighted = (currentDisplayMode == DisplayMode.NAVI)
+        }
+        val sbMix = SoftButton().apply {
+            softButtonID = 103
+            text = "Микс"
+            type = SoftButtonType.SBT_TEXT
+            systemAction = SystemAction.DEFAULT_ACTION
+            isHighlighted = (currentDisplayMode == DisplayMode.MIX)
+        }
+
+        show.softButtons = listOf(sbMusic, sbNavi, sbMix)
 
         show.setOnRPCResponseListener(object : OnRPCResponseListener() {
             override fun onResponse(correlationId: Int, response: RPCResponse) {
@@ -391,6 +409,20 @@ class SdlService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? {
         return null
+    }
+
+    private fun handleCustomButton(customButtonID: Int?) {
+        if (customButtonID == null) return
+        val newMode = when (customButtonID) {
+            101 -> DisplayMode.MUSIC
+            102 -> DisplayMode.NAVI
+            103 -> DisplayMode.MIX
+            else -> return
+        }
+        if (currentDisplayMode != newMode) {
+            currentDisplayMode = newMode
+            updateDisplay()
+        }
     }
 
     private fun handleButtonPress(buttonName: ButtonName) {
