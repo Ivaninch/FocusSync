@@ -390,54 +390,43 @@ class SdlService : Service() {
         }
         val displayArtist = if (currentTrackArtist.isEmpty()) "Sync 1.1 Online" else currentTrackArtist.take(20)
 
+        val nav = NavigationRepository.navFlow.value
+        val formattedManeuver = if (nav != null) {
+            val dist = nav.distance
+            val fullText = "${nav.distance} ${nav.street}".lowercase()
+            when {
+                fullText.contains("левее") -> "<< ДЕРЖИТЕСЬ ЛЕВЕЕ"
+                fullText.contains("правее") -> "ДЕРЖИТЕСЬ ПРАВЕЕ >>"
+                fullText.contains("разворот") -> "<<< РАЗВОРОТ [ $dist ]"
+                fullText.contains("налев") -> "<<< НАЛЕВО [ $dist ]"
+                fullText.contains("прав") -> "[ $dist ] НАПРАВО >>>"
+                else -> "^^^ ПРЯМО [ $dist ]"
+            }
+        } else {
+            ""
+        }
+
         when (currentDisplayMode) {
             DisplayMode.MUSIC -> {
                 show.mainField1 = displayTrackTitle
                 show.mainField2 = displayArtist
             }
             DisplayMode.NAVI -> {
-                val nav = NavigationRepository.navFlow.value
-                val arrow = if (nav != null) {
-                    val fullText = "${nav.distance} ${nav.street}".lowercase()
-                    when {
-                        fullText.contains("разворот") -> "<U> "
-                        fullText.contains("левее") -> "\\< "
-                        fullText.contains("налев") -> "<- "
-                        fullText.contains("правее") -> "/> "
-                        fullText.contains("прав") -> "-> "
-                        else -> "^ "
-                    }
+                if (nav != null) {
+                    show.mainField1 = formattedManeuver.take(20)
+                    show.mainField2 = nav.street.take(20)
                 } else {
-                    "^ "
+                    show.mainField1 = "Навигация"
+                    show.mainField2 = "Маршрут не задан"
                 }
-
-                val navDistance = nav?.distance ?: ""
-                val navStreet = nav?.street ?: ""
-
-                show.mainField1 = if (nav != null) (arrow + navDistance).take(20) else "Навигация"
-                show.mainField2 = if (nav != null) (navStreet.ifEmpty { "Налево" }).take(20) else "Маршрут не задан"
             }
             DisplayMode.MIX -> {
-                val nav = NavigationRepository.navFlow.value
-                val arrow = if (nav != null) {
-                    val fullText = "${nav.distance} ${nav.street}".lowercase()
-                    when {
-                        fullText.contains("разворот") -> "<U> "
-                        fullText.contains("левее") -> "\\< "
-                        fullText.contains("налев") -> "<- "
-                        fullText.contains("правее") -> "/> "
-                        fullText.contains("прав") -> "-> "
-                        else -> "^ "
-                    }
-                } else {
-                    "^ "
-                }
-
-                val navDistance = nav?.distance ?: ""
-                val navStreet = nav?.street ?: ""
-
                 show.mainField1 = displayTrackTitle
-                show.mainField2 = if (nav != null) (arrow + navDistance + (if (navStreet.isNotEmpty()) " $navStreet" else "")).take(20) else displayArtist
+                if (nav != null) {
+                    show.mainField2 = formattedManeuver.take(20)
+                } else {
+                    show.mainField2 = displayArtist
+                }
             }
         }
 
