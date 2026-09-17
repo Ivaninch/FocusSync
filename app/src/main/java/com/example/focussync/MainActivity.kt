@@ -16,6 +16,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import android.content.ComponentName
+import android.service.notification.NotificationListenerService
+import androidx.compose.ui.graphics.Color
 
 class MainActivity : ComponentActivity() {
 
@@ -62,6 +65,18 @@ class MainActivity : ComponentActivity() {
 
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
+                    Text("Notification Listener Status", style = MaterialTheme.typography.titleMedium)
+                    if (state.listenerStatus) {
+                        Text("ACTIVE", color = Color.Green)
+                    } else {
+                        Text("DISCONNECTED (toggle permission in Settings)", color = Color.Red)
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
                     Text("SYNC Status", style = MaterialTheme.typography.titleMedium)
                     Text(state.hmiLevel)
                 }
@@ -73,6 +88,7 @@ class MainActivity : ComponentActivity() {
                     Text("Last Captured Notification", style = MaterialTheme.typography.titleMedium)
                     Text("Title: ${state.lastNotificationTitle}")
                     Text("Text: ${state.lastNotificationText}")
+                    Text("Package: ${state.lastCapturedPackage}")
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
@@ -111,7 +127,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Force recomposition or rely on user reopening app
+        if (!MediaListenerService.isConnected) {
+            try {
+                val componentName = ComponentName(this, MediaListenerService::class.java)
+                NotificationListenerService.requestRebind(componentName)
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
     }
 
     private fun checkPermissionsAndStartService() {

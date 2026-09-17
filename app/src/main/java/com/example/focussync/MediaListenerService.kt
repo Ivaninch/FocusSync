@@ -27,11 +27,13 @@ class MediaListenerService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "MediaListenerService"
+        var isConnected = false
         private val NAV_PACKAGES = setOf(
             "ru.yandex.yandexmaps",
             "ru.yandex.yandexnavi",
             "ru.dublgis.dgismobile",
-            "ru.yandex.taxi"
+            "ru.yandex.taxi",
+            "com.google.android.apps.maps"
         )
     }
 
@@ -52,11 +54,15 @@ class MediaListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        isConnected = true
+        DebugState.updateListenerStatus(true)
         Log.d(TAG, "Notification listener connected")
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
+        isConnected = false
+        DebugState.updateListenerStatus(false)
         Log.d(TAG, "Notification listener disconnected")
     }
 
@@ -64,7 +70,7 @@ class MediaListenerService : NotificationListenerService() {
         super.onNotificationPosted(sbn)
         sbn?.let {
             if (NAV_PACKAGES.contains(it.packageName)) {
-                parseNavigationNotification(it.notification)
+                parseNavigationNotification(it.notification, it.packageName)
             }
         }
     }
@@ -78,7 +84,7 @@ class MediaListenerService : NotificationListenerService() {
         }
     }
 
-    private fun parseNavigationNotification(notification: Notification) {
+    private fun parseNavigationNotification(notification: Notification, packageName: String) {
         val extras = notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
@@ -86,13 +92,13 @@ class MediaListenerService : NotificationListenerService() {
         if (title.isNotEmpty() || text.isNotEmpty()) {
             val fullText = "$title $text".lowercase()
             val arrow = when {
-                fullText.contains("налев") -> "<- "
-                fullText.contains("прав") -> "-> "
-                fullText.contains("разворот") -> "<U> "
+                fullText.contains("налев") || fullText.contains("left") -> "<- "
+                fullText.contains("прав") || fullText.contains("right") -> "-> "
+                fullText.contains("разворот") || fullText.contains("u-turn") -> "<U> "
                 else -> "^ "
             }
             NavigationRepository.navFlow.value = NavData(arrow, title, text)
-            DebugState.updateNotification(title, text)
+            DebugState.updateNotification(title, text, packageName)
         }
     }
 
