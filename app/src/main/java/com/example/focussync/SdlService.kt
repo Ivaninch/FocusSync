@@ -392,43 +392,52 @@ class SdlService : Service() {
 
         when (currentDisplayMode) {
             DisplayMode.MUSIC -> {
-                show.graphic = Image("icon_music", ImageType.DYNAMIC)
                 show.mainField1 = displayTrackTitle
                 show.mainField2 = displayArtist
             }
             DisplayMode.NAVI -> {
                 val nav = NavigationRepository.navFlow.value
-                val iconName = if (nav != null) {
+                val arrow = if (nav != null) {
                     val fullText = "${nav.distance} ${nav.street}".lowercase()
                     when {
-                        fullText.contains("налев") -> "icon_turn_left"
-                        fullText.contains("прав") -> "icon_turn_right"
-                        fullText.contains("разворот") -> "icon_uturn"
-                        else -> "icon_straight"
+                        fullText.contains("разворот") -> "<U> "
+                        fullText.contains("левее") -> "\\< "
+                        fullText.contains("налев") -> "<- "
+                        fullText.contains("правее") -> "/> "
+                        fullText.contains("прав") -> "-> "
+                        else -> "^ "
                     }
                 } else {
-                    "icon_straight"
+                    "^ "
                 }
-                show.graphic = Image(iconName, ImageType.DYNAMIC)
-                show.mainField1 = if (nav != null) nav.line1.take(20) else "Навигация"
-                show.mainField2 = if (nav != null) (if (nav.line2.isEmpty()) "Двигайтесь прямо" else nav.line2).take(20) else "Маршрут не задан"
+
+                val navDistance = nav?.distance ?: ""
+                val navStreet = nav?.street ?: ""
+
+                show.mainField1 = if (nav != null) (arrow + navDistance).take(20) else "Навигация"
+                show.mainField2 = if (nav != null) (navStreet.ifEmpty { "Налево" }).take(20) else "Маршрут не задан"
             }
             DisplayMode.MIX -> {
                 val nav = NavigationRepository.navFlow.value
-                val iconName = if (nav != null) {
+                val arrow = if (nav != null) {
                     val fullText = "${nav.distance} ${nav.street}".lowercase()
                     when {
-                        fullText.contains("налев") -> "icon_turn_left"
-                        fullText.contains("прав") -> "icon_turn_right"
-                        fullText.contains("разворот") -> "icon_uturn"
-                        else -> "icon_straight"
+                        fullText.contains("разворот") -> "<U> "
+                        fullText.contains("левее") -> "\\< "
+                        fullText.contains("налев") -> "<- "
+                        fullText.contains("правее") -> "/> "
+                        fullText.contains("прав") -> "-> "
+                        else -> "^ "
                     }
                 } else {
-                    "icon_music"
+                    "^ "
                 }
-                show.graphic = Image(iconName, ImageType.DYNAMIC)
+
+                val navDistance = nav?.distance ?: ""
+                val navStreet = nav?.street ?: ""
+
                 show.mainField1 = displayTrackTitle
-                show.mainField2 = if (nav != null) "${nav.distance} ${nav.street}".take(20) else displayArtist
+                show.mainField2 = if (nav != null) (arrow + navDistance + (if (navStreet.isNotEmpty()) " $navStreet" else "")).take(20) else displayArtist
             }
         }
 
