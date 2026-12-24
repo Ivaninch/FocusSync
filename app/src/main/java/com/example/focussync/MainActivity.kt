@@ -149,6 +149,7 @@ class MainActivity : ComponentActivity() {
             permissions.add(Manifest.permission.POST_NOTIFICATIONS)
         }
         permissions.add(Manifest.permission.READ_CALENDAR)
+        permissions.add(Manifest.permission.ACCESS_COARSE_LOCATION)
 
         if (permissions.isNotEmpty()) {
             val missingPermissions = permissions.filter {
@@ -180,7 +181,13 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == PERMISSION_REQUEST_CODE) {
-            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+            val hasBluetooth = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
+                    PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+            if (hasBluetooth) {
                 startSdlService()
             }
         }

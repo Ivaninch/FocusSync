@@ -63,6 +63,7 @@ Working with legacy **Ford SYNC 1.1** imposes strict HMI constraints that shaped
 
 4. **Morning Briefing Mode**
    When connecting to the car in the morning (**06:00–12:00**) after **4+ hours** since the last trip, the display automatically shows a 15-second briefing (dismissible with any steering-wheel button):
+   - Live local weather (temperature & short condition) via **Open-Meteo API** with 30-minute local caching;
    - Nearest upcoming event from **Google Calendar** (time, title, location) via `CalendarContract`;
    - Smartphone battery level & status summary.
 
@@ -139,13 +140,14 @@ flowchart LR
    - **Notification Access** (for capturing navigation & media metadata)
    - **Notifications** (for the persistent Foreground Service)
    - **Calendar** (optional, for the Morning Briefing)
+   - **Coarse Location** (optional, for live weather via Open-Meteo API)
 4. Pair your phone with Ford SYNC via Bluetooth and open **Mobile Apps → Focus Sync** on the Sony head unit.
 
 ---
 
 ### Roadmap
 
-- [ ] Replace weather stub with live Open-Meteo / Weather API integration
+- [x] Replace weather stub with live Open-Meteo API integration (30-min cache & non-blocking refresh)
 - [ ] Quick-dial presets mapped to Sony numeric keypad (`1–6`)
 - [ ] Speed camera alerts & average-speed readout on line 2
 - [ ] Incoming Telegram / WhatsApp sender preview with TTS readout via `OK` button
@@ -165,7 +167,7 @@ flowchart LR
   - **Нави** — манёвр и расстояние в верхней строке, улица — в нижней;
   - **Микс** — самый удобный режим на каждый день: сверху играет трек, снизу в реальном времени обновляются подсказки навигатора.
 - **Управление с мультируля и голосовые команды:** кнопки `SEEKLEFT`, `SEEKRIGHT`, `OK` переключают треки и ставят паузу в Яндекс Музыке / Spotify из любого режима (с 4-уровневым fallback-механизмом управления плеером).
-- **Утренний брифинг:** при первом запуске авто утром (**06:00–12:00**) после паузы от 4 часов на 15 секунд выводит ближайшую встречу из **Google Календаря**, заряд батареи телефона и сводку.
+- **Утренний брифинг:** при первом запуске авто утром (**06:00–12:00**) после паузы от 4 часов на 15 секунд выводит живую погоду по геолокации (**Open-Meteo API** с локальным кэшем на 30 мин), ближайшую встречу из **Google Календаря** и заряд батареи телефона.
 - **Экран Live Debug (Jetpack Compose):** диагностика в реальном времени прямо на телефоне — статус `NotificationListener`, `HMI Level`, последнее уведомление, активный плеер, нажатая кнопка и отправленный RPC.
 
 ### Технические ограничения SYNC 1.1

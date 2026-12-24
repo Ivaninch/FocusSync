@@ -71,6 +71,7 @@ class SdlService : Service() {
 
     private var currentDisplayMode: DisplayMode = DisplayMode.MUSIC
     private var briefingJob: Job? = null
+    private var briefingWeatherJob: Job? = null
 
     private val serviceJob = SupervisorJob()
     private val serviceScope = CoroutineScope(Dispatchers.Main + serviceJob)
@@ -357,18 +358,52 @@ class SdlService : Service() {
 
         val calendarEvent = getNearestCalendarEvent()
         val battery = getBatteryPercentage()
-        val weather = getWeatherString()
+        val initialWeather = WeatherRepository.getCachedWeather(this) ?: "Погода..."
+
+        sendBriefingShow(calendarEvent, battery, initialWeather)
+
+        briefingWeatherJob?.cancel()
+        briefingWeatherJob = serviceScope.launch {
+            val freshWeather = WeatherRepository.getFreshWeather(this@SdlService)
+            if (currentDisplayMode == DisplayMode.BRIEFING && currentHmiLevel == HMILevel.HMI_FULL) {
+                val resolvedWeather = freshWeather ?: "Погода н/д"
+                if (resolvedWeather != initialWeather) {
+                    sendBriefingShow(calendarEvent, battery, resolvedWeather)
+                }
+            }
+        }
+
+        briefingJob?.cancel()
+        briefingJob = serviceScope.launch {
+            delay(15000)
+            if (currentDisplayMode == DisplayMode.BRIEFING) {
+                currentDisplayMode = DisplayMode.MUSIC // Or fallback to default
+                updateDisplay()
+            }
+        }
+    }
+
+    private fun sendBriefingShow(
+        calendarEvent: Triple<String, String, String>?,
+        battery: Int,
+        weather: String
+    ) {
+        if (currentHmiLevel != HMILevel.HMI_FULL) return
 
         val line1: String
         val line2: String
 
         if (calendarEvent != null) {
             val (title, time, location) = calendarEvent
-            line1 = "Встреча ${time} [${title.take(8)}]"
-            line2 = if (location.isNotEmpty()) location.take(20) else "${weather} | АКБ: ${battery}%"
+            line1 = "Встреча $time [${title.take(6)}]".take(20)
+            line2 = if (location.isNotEmpty()) {
+                location.take(20)
+            } else {
+                "$weather | АКБ:$battery%".take(20)
+            }
         } else {
-            line1 = "${weather} | Город".take(20)
-            line2 = "АКБ: ${battery}% | Без встреч".take(20)
+            line1 = weather.take(20)
+            line2 = "АКБ: $battery% | Без встреч".take(20)
         }
 
         val show = Show()
@@ -412,15 +447,6 @@ class SdlService : Service() {
 
         DebugState.updateLastRpc("Show Briefing: [${show.mainField1} | ${show.mainField2}]")
         sdlManager?.sendRPC(show)
-
-        briefingJob?.cancel()
-        briefingJob = serviceScope.launch {
-            delay(15000)
-            if (currentDisplayMode == DisplayMode.BRIEFING) {
-                currentDisplayMode = DisplayMode.MUSIC // Or fallback to default
-                updateDisplay()
-            }
-        }
     }
 
     private fun getNearestCalendarEvent(): Triple<String, String, String>? {
@@ -473,10 +499,6 @@ class SdlService : Service() {
         } else {
             0
         }
-    }
-
-    private fun getWeatherString(): String {
-        return "+1°C Ясно"
     }
 
     private fun registerVoiceCommands() {
@@ -619,6 +641,7 @@ class SdlService : Service() {
         super.onDestroy()
 
         briefingJob?.cancel()
+        briefingWeatherJob?.cancel()
         serviceJob.cancel()
 
         activeMediaController?.unregisterCallback(mediaControllerCallback)
@@ -638,6 +661,7 @@ class SdlService : Service() {
         DebugState.updateButton("SOFT_BTN_$customButtonID")
         if (currentDisplayMode == DisplayMode.BRIEFING) {
             briefingJob?.cancel()
+            briefingWeatherJob?.cancel()
         }
         val newMode = when (customButtonID) {
             101 -> DisplayMode.MUSIC
@@ -655,6 +679,7 @@ class SdlService : Service() {
         DebugState.updateButton(buttonName.name)
         if (currentDisplayMode == DisplayMode.BRIEFING) {
             briefingJob?.cancel()
+            briefingWeatherJob?.cancel()
             currentDisplayMode = DisplayMode.MUSIC // Switch back to default
             updateDisplay()
             return // Dismiss briefing on button press and don't execute media actions
