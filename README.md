@@ -68,7 +68,12 @@ Working with legacy **Ford SYNC 1.1** imposes strict HMI constraints that shaped
    - Nearest upcoming event from **Google Calendar** (time, title, location) via `CalendarContract`;
    - Smartphone battery level & status summary.
 
-5. **Live Debug Console (Jetpack Compose)**
+5. **Incoming Messenger Preview & TTS Readout (Telegram / WhatsApp / VK)**
+   Temporarily displays incoming messenger sender & snippet on the 4.2" display for 12 seconds (filtering out group summaries and system noise), then automatically returns to the previous workspace:
+   - Press **`OK`** on the steering wheel (or **`Голос`** soft key) to have the message read aloud via Android `TextToSpeech` with automatic music ducking (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`);
+   - Press **`SEEKLEFT` / `SEEKRIGHT`** or **`Назад`** to dismiss immediately.
+
+6. **Live Debug Console (Jetpack Compose)**
    Built-in real-time diagnostic UI (`MainActivity`) for in-car testing:
    - `NotificationListenerService` status (with automatic `requestRebind()` recovery);
    - Current SYNC `HMILevel`;
@@ -151,7 +156,7 @@ flowchart LR
 - [x] Replace weather stub with live Open-Meteo API integration (30-min cache & non-blocking refresh)
 - [ ] Quick-dial presets mapped to Sony numeric keypad (`1–6`)
 - [ ] Speed camera alerts & average-speed readout on line 2
-- [ ] Incoming Telegram / WhatsApp sender preview with TTS readout via `OK` button
+- [x] Incoming Telegram / WhatsApp / VK sender preview with TTS readout via `OK` button (with music ducking)
 - [ ] Live OBD-II / CAN-bus telemetry readout (coolant temp, battery voltage)
 
 ---
@@ -169,6 +174,7 @@ flowchart LR
   - **Микс** — самый удобный режим на каждый день: сверху играет трек, снизу в реальном времени обновляются подсказки навигатора.
 - **Управление с мультируля и голосовые команды:** кнопки `SEEKLEFT`, `SEEKRIGHT`, `OK` переключают треки и ставят паузу в Яндекс Музыке / Spotify из любого режима (с 4-уровневым fallback-механизмом управления плеером).
 - **Утренний брифинг:** при первом запуске авто утром (**06:00–12:00**) после паузы от 4 часов на 15 секунд выводит живую погоду по геолокации (**Open-Meteo API** с локальным кэшем на 30 мин), ближайшую встречу из **Google Календаря** и заряд батареи телефона.
+- **Входящие Telegram / WhatsApp / VK с озвучкой:** при получении сообщения экран на 12 секунд показывает отправителя и начало текста (`[TG] Иван` / превью), отфильтровывая системный шум и групповые сводки. Нажатие **`OK` на руле** (или кнопки **`Голос`** на панели Sony) зачитывает сообщение вслух через Android TTS с плавным приглушением музыки, а затем автоматически возвращает предыдущий режим.
 - **Экран Live Debug (Jetpack Compose):** диагностика в реальном времени прямо на телефоне — статус `NotificationListener`, `HMI Level`, последнее уведомление, активный плеер, нажатая кнопка и отправленный RPC.
 
 ### Технические ограничения SYNC 1.1

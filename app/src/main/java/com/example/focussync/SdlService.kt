@@ -56,7 +56,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 
-enum class DisplayMode { MUSIC, NAVI, MIX, BRIEFING }
+enum class DisplayMode { MUSIC, NAVI, MIX, BRIEFING, MESSAGE }
 
 class SdlService : Service() {
     private var sdlManager: SdlManager? = null
@@ -70,8 +70,14 @@ class SdlService : Service() {
     private var isPlaying: Boolean = false
 
     private var currentDisplayMode: DisplayMode = DisplayMode.MUSIC
+    private var previousDisplayMode: DisplayMode = DisplayMode.MUSIC
     private var briefingJob: Job? = null
     private var briefingWeatherJob: Job? = null
+    private var messageTimeoutJob: Job? = null
+    private var activeIncomingMessage: IncomingMessage? = null
+    private var lastHandledMessageTimestamp: Long = System.currentTimeMillis()
+    private var isSpeakingMessage: Boolean = false
+    private var ttsHelper: TtsHelper? = null
 
     private val serviceJob = SupervisorJob()
     private val serviceScope = CoroutineScope(Dispatchers.Main + serviceJob)
@@ -153,11 +159,23 @@ class SdlService : Service() {
         }
 
         setupMediaSessionManager()
+        ttsHelper = TtsHelper(this)
 
         serviceScope.launch {
             NavigationRepository.navFlow.collect { navData ->
                 if (currentDisplayMode == DisplayMode.NAVI || currentDisplayMode == DisplayMode.MIX) {
                     updateDisplay()
+                }
+            }
+        }
+
+        serviceScope.launch {
+            MessageRepository.latestMessageFlow.collect { msg ->
+                if (msg != null && msg.timestamp > lastHandledMessageTimestamp) {
+                    lastHandledMessageTimestamp = msg.timestamp
+                    if (currentHmiLevel == HMILevel.HMI_FULL) {
+                        showIncomingMessage(msg)
+                    }
                 }
             }
         }
@@ -568,33 +586,72 @@ class SdlService : Service() {
                 // but to avoid overwriting, we just return here.
                 return
             }
+            DisplayMode.MESSAGE -> {
+                val msg = activeIncomingMessage
+                if (msg != null) {
+                    show.mainField1 = MessageFormatter.formatDisplayLine1(msg)
+                    show.mainField2 = if (isSpeakingMessage) {
+                        "Озвучивание..."
+                    } else {
+                        MessageFormatter.formatDisplayLine2(msg)
+                    }
+                } else {
+                    currentDisplayMode = previousDisplayMode
+                    updateDisplay()
+                    return
+                }
+            }
         }
 
         val displayString = "Show: [${show.mainField1} | ${show.mainField2}]"
 
-        val sbMusic = SoftButton().apply {
-            softButtonID = 101
-            text = "Плеер"
-            type = SoftButtonType.SBT_TEXT
-            systemAction = SystemAction.DEFAULT_ACTION
-            isHighlighted = (currentDisplayMode == DisplayMode.MUSIC)
+        show.softButtons = if (currentDisplayMode == DisplayMode.MESSAGE) {
+            val sbRead = SoftButton().apply {
+                softButtonID = 104
+                text = "Голос"
+                type = SoftButtonType.SBT_TEXT
+                systemAction = SystemAction.DEFAULT_ACTION
+                isHighlighted = isSpeakingMessage
+            }
+            val sbBack = SoftButton().apply {
+                softButtonID = 105
+                text = "Назад"
+                type = SoftButtonType.SBT_TEXT
+                systemAction = SystemAction.DEFAULT_ACTION
+                isHighlighted = false
+            }
+            val sbMix = SoftButton().apply {
+                softButtonID = 103
+                text = "Микс"
+                type = SoftButtonType.SBT_TEXT
+                systemAction = SystemAction.DEFAULT_ACTION
+                isHighlighted = false
+            }
+            listOf(sbRead, sbBack, sbMix)
+        } else {
+            val sbMusic = SoftButton().apply {
+                softButtonID = 101
+                text = "Плеер"
+                type = SoftButtonType.SBT_TEXT
+                systemAction = SystemAction.DEFAULT_ACTION
+                isHighlighted = (currentDisplayMode == DisplayMode.MUSIC)
+            }
+            val sbNavi = SoftButton().apply {
+                softButtonID = 102
+                text = "Нави"
+                type = SoftButtonType.SBT_TEXT
+                systemAction = SystemAction.DEFAULT_ACTION
+                isHighlighted = (currentDisplayMode == DisplayMode.NAVI)
+            }
+            val sbMix = SoftButton().apply {
+                softButtonID = 103
+                text = "Микс"
+                type = SoftButtonType.SBT_TEXT
+                systemAction = SystemAction.DEFAULT_ACTION
+                isHighlighted = (currentDisplayMode == DisplayMode.MIX)
+            }
+            listOf(sbMusic, sbNavi, sbMix)
         }
-        val sbNavi = SoftButton().apply {
-            softButtonID = 102
-            text = "Нави"
-            type = SoftButtonType.SBT_TEXT
-            systemAction = SystemAction.DEFAULT_ACTION
-            isHighlighted = (currentDisplayMode == DisplayMode.NAVI)
-        }
-        val sbMix = SoftButton().apply {
-            softButtonID = 103
-            text = "Микс"
-            type = SoftButtonType.SBT_TEXT
-            systemAction = SystemAction.DEFAULT_ACTION
-            isHighlighted = (currentDisplayMode == DisplayMode.MIX)
-        }
-
-        show.softButtons = listOf(sbMusic, sbNavi, sbMix)
 
         show.setOnRPCResponseListener(object : OnRPCResponseListener() {
             override fun onResponse(correlationId: Int, response: RPCResponse) {
@@ -615,6 +672,9 @@ class SdlService : Service() {
 
         briefingJob?.cancel()
         briefingWeatherJob?.cancel()
+        messageTimeoutJob?.cancel()
+        ttsHelper?.shutdown()
+        ttsHelper = null
         serviceJob.cancel()
 
         activeMediaController?.unregisterCallback(mediaControllerCallback)
@@ -629,6 +689,63 @@ class SdlService : Service() {
         return null
     }
 
+    private fun showIncomingMessage(msg: IncomingMessage) {
+        if (currentDisplayMode != DisplayMode.MESSAGE && currentDisplayMode != DisplayMode.BRIEFING) {
+            previousDisplayMode = currentDisplayMode
+        }
+        briefingJob?.cancel()
+        briefingWeatherJob?.cancel()
+        messageTimeoutJob?.cancel()
+        ttsHelper?.stop()
+        isSpeakingMessage = false
+
+        activeIncomingMessage = msg
+        currentDisplayMode = DisplayMode.MESSAGE
+        updateDisplay()
+
+        messageTimeoutJob = serviceScope.launch {
+            delay(12000)
+            if (currentDisplayMode == DisplayMode.MESSAGE && !isSpeakingMessage) {
+                dismissMessageMode()
+            }
+        }
+    }
+
+    private fun readActiveMessageAloud() {
+        val msg = activeIncomingMessage ?: return
+        if (isSpeakingMessage) {
+            ttsHelper?.stop()
+            isSpeakingMessage = false
+            dismissMessageMode()
+            return
+        }
+
+        messageTimeoutJob?.cancel()
+        isSpeakingMessage = true
+        updateDisplay()
+
+        val spoken = MessageFormatter.buildSpokenText(msg)
+        ttsHelper?.speak(spoken) {
+            serviceScope.launch {
+                isSpeakingMessage = false
+                if (currentDisplayMode == DisplayMode.MESSAGE) {
+                    dismissMessageMode()
+                }
+            }
+        }
+    }
+
+    private fun dismissMessageMode() {
+        messageTimeoutJob?.cancel()
+        if (isSpeakingMessage) {
+            ttsHelper?.stop()
+            isSpeakingMessage = false
+        }
+        activeIncomingMessage = null
+        currentDisplayMode = previousDisplayMode
+        updateDisplay()
+    }
+
     private fun handleCustomButton(customButtonID: Int?) {
         if (customButtonID == null) return
         DebugState.updateButton("SOFT_BTN_$customButtonID")
@@ -636,12 +753,29 @@ class SdlService : Service() {
             briefingJob?.cancel()
             briefingWeatherJob?.cancel()
         }
+        when (customButtonID) {
+            104 -> {
+                readActiveMessageAloud()
+                return
+            }
+            105 -> {
+                dismissMessageMode()
+                return
+            }
+        }
         val newMode = when (customButtonID) {
             101 -> DisplayMode.MUSIC
             102 -> DisplayMode.NAVI
             103 -> DisplayMode.MIX
             else -> return
         }
+        if (currentDisplayMode == DisplayMode.MESSAGE) {
+            messageTimeoutJob?.cancel()
+            ttsHelper?.stop()
+            isSpeakingMessage = false
+            activeIncomingMessage = null
+        }
+        previousDisplayMode = newMode
         if (currentDisplayMode != newMode) {
             currentDisplayMode = newMode
             updateDisplay()
@@ -656,6 +790,14 @@ class SdlService : Service() {
             currentDisplayMode = DisplayMode.MUSIC // Switch back to default
             updateDisplay()
             return // Dismiss briefing on button press and don't execute media actions
+        }
+        if (currentDisplayMode == DisplayMode.MESSAGE) {
+            when (buttonName) {
+                ButtonName.OK -> readActiveMessageAloud()
+                ButtonName.SEEKLEFT, ButtonName.SEEKRIGHT -> dismissMessageMode()
+                else -> {}
+            }
+            return
         }
         val command = when (buttonName) {
             ButtonName.SEEKRIGHT -> "NEXT"

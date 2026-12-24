@@ -95,6 +95,27 @@ class MediaListenerService : NotificationListenerService() {
 
                     MediaMetadataRepository.mediaFlow.value = MediaData(title, artist, isPlaying)
                 }
+            } else if (MessageFormatter.isSupportedMessenger(it.packageName)) {
+                val extras = it.notification.extras
+                val isGroupSummary = (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+                val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+                val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+                val rawText = if (!bigText.isNullOrBlank()) {
+                    bigText
+                } else {
+                    extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+                }
+
+                val parsed = MessageFormatter.parseNotification(
+                    packageName = it.packageName,
+                    rawTitle = rawTitle,
+                    rawText = rawText,
+                    isGroupSummary = isGroupSummary
+                )
+                if (parsed != null) {
+                    MessageRepository.latestMessageFlow.value = parsed
+                    DebugState.updateNotification(parsed.sender, parsed.text, it.packageName)
+                }
             }
         }
     }
