@@ -135,12 +135,10 @@ object WeatherRepository {
 
             val body = connection.inputStream.bufferedReader().use { it.readText() }
             val current = JSONObject(body).getJSONObject("current")
-            val temp = current.getDouble("temperature_2m").roundToInt()
+            val temp = current.getDouble("temperature_2m")
             val code = current.getInt("weather_code")
 
-            val tempStr = if (temp > 0) "+${temp}°C" else "${temp}°C"
-            val condition = mapWmoCodeToShortRussian(code)
-            if (condition.isNotEmpty()) "$tempStr $condition" else tempStr
+            formatWeather(temp, code)
         } catch (e: Exception) {
             Log.w(TAG, "Failed to fetch weather from Open-Meteo", e)
             null
@@ -149,7 +147,14 @@ object WeatherRepository {
         }
     }
 
-    private fun mapWmoCodeToShortRussian(code: Int): String = when (code) {
+    internal fun formatWeather(temperatureCelsius: Double, weatherCode: Int): String {
+        val rounded = temperatureCelsius.roundToInt()
+        val tempStr = if (rounded > 0) "+${rounded}°C" else "${rounded}°C"
+        val condition = mapWmoCodeToShortRussian(weatherCode)
+        return if (condition.isNotEmpty()) "$tempStr $condition" else tempStr
+    }
+
+    internal fun mapWmoCodeToShortRussian(code: Int): String = when (code) {
         0 -> "Ясно"
         1, 2 -> "Облачно"
         3 -> "Пасмурно"

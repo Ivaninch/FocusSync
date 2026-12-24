@@ -2,6 +2,7 @@
 
 [English](#overview) | [Русский](#описание-проекта)
 
+[![Build & Test](https://github.com/Ivaninch/FocusSync/actions/workflows/main.yml/badge.svg)](https://github.com/Ivaninch/FocusSync/actions/workflows/main.yml)
 ![Kotlin](https://img.shields.io/badge/Kotlin-1.9-7F52FF?logo=kotlin&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-API%2026%2B-3DDC84?logo=android&logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?logo=jetpackcompose&logoColor=white)
@@ -118,7 +119,7 @@ flowchart LR
 - **UI:** Jetpack Compose (Material 3)
 - **Concurrency & Reactivity:** Kotlin Coroutines, `StateFlow`
 - **Android System APIs:** `NotificationListenerService`, `MediaSessionManager`, `ForegroundService (connectedDevice)`, `CalendarContract`, `BroadcastReceiver`
-- **Build System:** Gradle Kotlin DSL (`compileSdk 35`, `minSdk 26`)
+- **Build & CI:** Gradle Kotlin DSL (`compileSdk 35`, `minSdk 26`), JUnit 4 unit tests, GitHub Actions CI (tests + Debug APK artifact)
 
 ---
 

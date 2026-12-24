@@ -113,91 +113,9 @@ class MediaListenerService : NotificationListenerService() {
         val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val rawText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
 
-        if (rawTitle.isNotEmpty() || rawText.isNotEmpty()) {
-            var title = rawTitle.replace("Выезжайте с парковки в этом направлении:", "Выезд с парковки")
-                .replace("Маршрут построен", "")
-                .replace("Двигайтесь в сторону", "")
-                .trim()
-
-            var text = rawText.replace("Выезжайте с парковки в этом направлении:", "Выезд с парковки")
-                .replace("Маршрут построен", "")
-                .replace("Двигайтесь в сторону", "")
-                .trim()
-
-            val fullText = "$title $text".lowercase()
-            val arrow = when {
-                fullText.contains("разворот") || fullText.contains("разверн") || fullText.contains("u-turn") -> "<U> "
-                fullText.contains("налево") || fullText.contains("левее") || fullText.contains("поверните лев") || fullText.contains("left") -> "<- "
-                fullText.contains("направо") || fullText.contains("правее") || fullText.contains("поверните прав") || fullText.contains("right") -> "-> "
-                else -> "^ "
-            }
-
-            var line1 = ""
-            var line2 = ""
-
-            if (title.isNotEmpty() && text.isNotEmpty()) {
-                line1 = title.trim()
-                line2 = text
-            } else if (text.isEmpty() && title.isNotEmpty()) {
-                val delimiters = listOf(":", ",", "ш.", "ул.")
-                var splitIndex = -1
-                for (delim in delimiters) {
-                    splitIndex = title.indexOf(delim)
-                    if (splitIndex != -1) {
-                        if (delim == "ш." || delim == "ул.") {
-                            // keep the delim in the second part
-                            break
-                        } else {
-                            splitIndex += delim.length
-                            break
-                        }
-                    }
-                }
-
-                if (splitIndex != -1 && splitIndex < title.length) {
-                    val part1 = title.substring(0, splitIndex).trim(' ', ':', ',')
-                    val part2 = title.substring(if (title.substring(splitIndex).startsWith(" ")) splitIndex + 1 else splitIndex).trim()
-
-                    line1 = part1.trim()
-                    line2 = part2
-                } else {
-                    // Try to split on words if it's too long
-                    if (title.length > 20) {
-                        val lastSpaceBefore20 = title.substring(0, 20).lastIndexOf(' ')
-                        if (lastSpaceBefore20 != -1) {
-                            line1 = title.substring(0, lastSpaceBefore20).trim()
-                            line2 = title.substring(lastSpaceBefore20 + 1).trim()
-                        } else {
-                            line1 = title.take(18).trim()
-                            line2 = title.drop(18).trim()
-                        }
-                    } else {
-                        line1 = title.trim()
-                        line2 = ""
-                    }
-                }
-            } else {
-                line1 = text.trim()
-                line2 = title
-            }
-
-            // Clean up to avoid mid-word truncation where possible, limiting strings to roughly ~20
-            fun limitClean(s: String): String {
-                if (s.length <= 20) return s
-                val sub = s.substring(0, 20)
-                val lastSpace = sub.lastIndexOf(' ')
-                if (lastSpace > 10) { // Don't truncate too short
-                    return sub.substring(0, lastSpace)
-                }
-                return sub
-            }
-
-            line1 = limitClean(line1)
-            line2 = limitClean(line2)
-
-            NavigationRepository.navFlow.value = NavData(arrow, title, text, line1, line2)
-            DebugState.updateNotification(title, text, packageName)
-        }
+        val navData = NavigationFormatter.parseNotification(rawTitle, rawText) ?: return
+        NavigationRepository.navFlow.value = navData
+        DebugState.updateNotification(navData.distance, navData.street, packageName)
     }
 
     private fun executeFallbackChain(command: String) {

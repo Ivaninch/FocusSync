@@ -125,8 +125,6 @@ class SdlService : Service() {
         private const val CMD_PREV_ID = 2
         private const val CMD_PAUSE_ID = 3
         private const val CMD_PLAY_ID = 4
-
-        private val DISTANCE_REGEX = Regex("""\d+(?:[.,]\d+)?\s*(?:км|м|km|m)(?=\s|$|[.,;:])""", RegexOption.IGNORE_CASE)
     }
 
     override fun onCreate() {
@@ -522,31 +520,6 @@ class SdlService : Service() {
         sdlManager?.sendRPCs(listOf(nextCmd, prevCmd, pauseCmd, playCmd), null)
     }
 
-    private fun extractCompactDistance(nav: NavData): String {
-        val fromDistance = DISTANCE_REGEX.find(nav.distance)?.value?.trim()
-        if (!fromDistance.isNullOrEmpty()) return fromDistance
-        val fromStreet = DISTANCE_REGEX.find(nav.street)?.value?.trim()
-        if (!fromStreet.isNullOrEmpty()) return fromStreet
-        return nav.line1.ifEmpty { nav.distance }.take(8).trim()
-    }
-
-    private fun formatNavigationManeuver(nav: NavData): String {
-        val dist = extractCompactDistance(nav)
-        val fullText = "${nav.distance} ${nav.street}".lowercase()
-        val distSuffix = if (dist.isNotEmpty()) " [ $dist ]" else ""
-
-        return when {
-            fullText.contains("левее") || fullText.contains("slight left") -> "<< ЛЕВЕЕ$distSuffix"
-            fullText.contains("правее") || fullText.contains("slight right") -> "ПРАВЕЕ >>$distSuffix"
-            fullText.contains("разворот") || fullText.contains("разверн") || fullText.contains("u-turn") -> "<<< РАЗВОРОТ$distSuffix"
-            fullText.contains("налево") || fullText.contains("левый поворот") || fullText.contains("поверните лев") || fullText.contains("left") -> "<<< НАЛЕВО$distSuffix"
-            fullText.contains("направо") || fullText.contains("правый поворот") || fullText.contains("поверните прав") || fullText.contains("right") ->
-                if (dist.isNotEmpty()) "[ $dist ] НАПРАВО >>>" else "НАПРАВО >>>"
-            dist.isNotEmpty() -> "^^^ ПРЯМО [ $dist ]"
-            else -> nav.line1.ifEmpty { nav.distance }
-        }.take(20)
-    }
-
     private fun updateDisplay() {
         if (currentHmiLevel != HMILevel.HMI_FULL) return
 
@@ -565,8 +538,8 @@ class SdlService : Service() {
         val displayArtist = if (currentTrackArtist.isEmpty()) "Sync 1.1 Online" else currentTrackArtist.take(20)
 
         val nav = NavigationRepository.navFlow.value
-        val formattedManeuver = nav?.let { formatNavigationManeuver(it) } ?: ""
-        val formattedStreet = nav?.let { it.line2.ifEmpty { it.street }.take(20) } ?: ""
+        val formattedManeuver = nav?.let { NavigationFormatter.formatManeuver(it) } ?: ""
+        val formattedStreet = nav?.let { NavigationFormatter.formatStreet(it) } ?: ""
 
         when (currentDisplayMode) {
             DisplayMode.MUSIC -> {

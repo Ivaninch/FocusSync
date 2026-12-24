@@ -48,4 +48,6 @@ dependencies {
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("com.google.android.material:material:1.11.0")
     implementation("com.smartdevicelink:sdl_android:5.3.0")
+
+    testImplementation("junit:junit:4.13.2")
 }
