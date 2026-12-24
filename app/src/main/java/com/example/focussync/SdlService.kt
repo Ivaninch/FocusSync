@@ -29,7 +29,6 @@ import com.smartdevicelink.proxy.rpc.Show
 import com.smartdevicelink.proxy.rpc.SubscribeButton
 import com.smartdevicelink.proxy.rpc.enums.AppHMIType
 import com.smartdevicelink.proxy.rpc.enums.ButtonName
-import com.smartdevicelink.proxy.rpc.enums.FileType
 import com.smartdevicelink.proxy.rpc.enums.HMILevel
 import com.smartdevicelink.proxy.rpc.enums.Language
 import com.smartdevicelink.proxy.rpc.enums.TextAlignment
@@ -40,21 +39,15 @@ import com.smartdevicelink.proxy.rpc.listeners.OnRPCNotificationListener
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import com.smartdevicelink.proxy.rpc.listeners.OnRPCResponseListener
 import com.smartdevicelink.transport.BaseTransportConfig
 import com.smartdevicelink.transport.MultiplexTransportConfig
 import com.smartdevicelink.util.SystemInfo
-import android.net.Uri
-import com.smartdevicelink.managers.file.filetypes.SdlArtwork
-import com.smartdevicelink.managers.file.MultipleFileCompletionListener
 import android.service.notification.NotificationListenerService
 import java.util.Vector
-import android.os.Handler
-import android.os.Looper
-import com.smartdevicelink.proxy.rpc.Image
-import com.smartdevicelink.proxy.rpc.enums.ImageType
 import android.provider.CalendarContract
 import android.os.BatteryManager
 import android.content.IntentFilter
@@ -79,7 +72,7 @@ class SdlService : Service() {
     private var currentDisplayMode: DisplayMode = DisplayMode.MUSIC
     private var briefingJob: Job? = null
 
-    private val serviceJob = Job()
+    private val serviceJob = SupervisorJob()
     private val serviceScope = CoroutineScope(Dispatchers.Main + serviceJob)
 
     private val activeSessionsChangedListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
@@ -131,6 +124,8 @@ class SdlService : Service() {
         private const val CMD_PREV_ID = 2
         private const val CMD_PAUSE_ID = 3
         private const val CMD_PLAY_ID = 4
+
+        private val DISTANCE_REGEX = Regex("""\d+(?:[.,]\d+)?\s*(?:км|м|km|m)(?=\s|$|[.,;:])""", RegexOption.IGNORE_CASE)
     }
 
     override fun onCreate() {
@@ -277,7 +272,7 @@ class SdlService : Service() {
                             DebugState.updateHmiLevel(currentHmiLevel.name)
 
                             if (currentHmiLevel == HMILevel.HMI_FULL && previousLevel != HMILevel.HMI_FULL) {
-                                uploadManeuverIcons()
+                                // Note: SYNC 1.1 on 4.2" display rejects dynamic graphics, so skip icon upload.
 
                                 val now = Calendar.getInstance()
                                 val hour = now.get(Calendar.HOUR_OF_DAY)
@@ -303,15 +298,14 @@ class SdlService : Service() {
                         }
                     })
 
-                    // Add listener for button events (BUTTONUP)
+                    // Add listener for hardware button events (BUTTONUP).
+                    // Soft buttons (CUSTOM_BUTTON) are handled in ON_BUTTON_PRESS to avoid duplicate triggers.
                     sdlManager?.addOnRPCNotificationListener(FunctionID.ON_BUTTON_EVENT, object : OnRPCNotificationListener() {
                         override fun onNotified(notification: RPCNotification) {
                             val onButtonEvent = notification as com.smartdevicelink.proxy.rpc.OnButtonEvent
                             if (onButtonEvent.buttonEventMode == com.smartdevicelink.proxy.rpc.enums.ButtonEventMode.BUTTONUP) {
                                 Log.d(TAG, "Button event (BUTTONUP): ${onButtonEvent.buttonName}")
-                                if (onButtonEvent.buttonName == ButtonName.CUSTOM_BUTTON) {
-                                    handleCustomButton(onButtonEvent.customButtonID)
-                                } else {
+                                if (onButtonEvent.buttonName != ButtonName.CUSTOM_BUTTON) {
                                     handleButtonPress(onButtonEvent.buttonName)
                                 }
                             }
@@ -384,7 +378,7 @@ class SdlService : Service() {
 
         val sbMusic = SoftButton().apply {
             softButtonID = 101
-            text = "Музыка"
+            text = "Плеер"
             type = SoftButtonType.SBT_TEXT
             systemAction = SystemAction.DEFAULT_ACTION
             isHighlighted = false
@@ -506,21 +500,29 @@ class SdlService : Service() {
         sdlManager?.sendRPCs(listOf(nextCmd, prevCmd, pauseCmd, playCmd), null)
     }
 
-    private fun uploadManeuverIcons() {
-        val icons = ManeuverIconGenerator.generateIcons(this)
-        val artworks = icons.map { (name, file) ->
-            SdlArtwork(name, FileType.GRAPHIC_PNG, Uri.fromFile(file), true)
-        }
+    private fun extractCompactDistance(nav: NavData): String {
+        val fromDistance = DISTANCE_REGEX.find(nav.distance)?.value?.trim()
+        if (!fromDistance.isNullOrEmpty()) return fromDistance
+        val fromStreet = DISTANCE_REGEX.find(nav.street)?.value?.trim()
+        if (!fromStreet.isNullOrEmpty()) return fromStreet
+        return nav.line1.ifEmpty { nav.distance }.take(8).trim()
+    }
 
-        sdlManager?.fileManager?.uploadArtworks(artworks, object : MultipleFileCompletionListener {
-            override fun onComplete(errors: Map<String, String>?) {
-                if (errors != null && errors.isNotEmpty()) {
-                    Log.e(TAG, "Failed to upload some maneuver icons: $errors")
-                } else {
-                    Log.i(TAG, "Successfully uploaded all maneuver icons")
-                }
-            }
-        })
+    private fun formatNavigationManeuver(nav: NavData): String {
+        val dist = extractCompactDistance(nav)
+        val fullText = "${nav.distance} ${nav.street}".lowercase()
+        val distSuffix = if (dist.isNotEmpty()) " [ $dist ]" else ""
+
+        return when {
+            fullText.contains("левее") || fullText.contains("slight left") -> "<< ЛЕВЕЕ$distSuffix"
+            fullText.contains("правее") || fullText.contains("slight right") -> "ПРАВЕЕ >>$distSuffix"
+            fullText.contains("разворот") || fullText.contains("разверн") || fullText.contains("u-turn") -> "<<< РАЗВОРОТ$distSuffix"
+            fullText.contains("налево") || fullText.contains("левый поворот") || fullText.contains("поверните лев") || fullText.contains("left") -> "<<< НАЛЕВО$distSuffix"
+            fullText.contains("направо") || fullText.contains("правый поворот") || fullText.contains("поверните прав") || fullText.contains("right") ->
+                if (dist.isNotEmpty()) "[ $dist ] НАПРАВО >>>" else "НАПРАВО >>>"
+            dist.isNotEmpty() -> "^^^ ПРЯМО [ $dist ]"
+            else -> nav.line1.ifEmpty { nav.distance }
+        }.take(20)
     }
 
     private fun updateDisplay() {
@@ -528,8 +530,6 @@ class SdlService : Service() {
 
         val show = Show()
         show.alignment = TextAlignment.CENTERED
-
-        var displayString = ""
 
         val displayTrackTitle = if (currentTrackTitle.isEmpty()) {
             "Ford Focus 3"
@@ -543,20 +543,8 @@ class SdlService : Service() {
         val displayArtist = if (currentTrackArtist.isEmpty()) "Sync 1.1 Online" else currentTrackArtist.take(20)
 
         val nav = NavigationRepository.navFlow.value
-        val formattedManeuver = if (nav != null) {
-            val dist = nav.distance
-            val fullText = "${nav.distance} ${nav.street}".lowercase()
-            when {
-                fullText.contains("левее") -> "<< ДЕРЖИТЕСЬ ЛЕВЕЕ"
-                fullText.contains("правее") -> "ДЕРЖИТЕСЬ ПРАВЕЕ >>"
-                fullText.contains("разворот") -> "<<< РАЗВОРОТ [ $dist ]"
-                fullText.contains("налев") -> "<<< НАЛЕВО [ $dist ]"
-                fullText.contains("прав") -> "[ $dist ] НАПРАВО >>>"
-                else -> "^^^ ПРЯМО [ $dist ]"
-            }
-        } else {
-            ""
-        }
+        val formattedManeuver = nav?.let { formatNavigationManeuver(it) } ?: ""
+        val formattedStreet = nav?.let { it.line2.ifEmpty { it.street }.take(20) } ?: ""
 
         when (currentDisplayMode) {
             DisplayMode.MUSIC -> {
@@ -565,8 +553,8 @@ class SdlService : Service() {
             }
             DisplayMode.NAVI -> {
                 if (nav != null) {
-                    show.mainField1 = formattedManeuver.take(20)
-                    show.mainField2 = nav.street.take(20)
+                    show.mainField1 = formattedManeuver
+                    show.mainField2 = formattedStreet
                 } else {
                     show.mainField1 = "Навигация"
                     show.mainField2 = "Маршрут не задан"
@@ -575,7 +563,7 @@ class SdlService : Service() {
             DisplayMode.MIX -> {
                 show.mainField1 = displayTrackTitle
                 if (nav != null) {
-                    show.mainField2 = formattedManeuver.take(20)
+                    show.mainField2 = formattedManeuver
                 } else {
                     show.mainField2 = displayArtist
                 }
@@ -587,11 +575,11 @@ class SdlService : Service() {
             }
         }
 
-        displayString = "Show: [${show.mainField1} | ${show.mainField2}]"
+        val displayString = "Show: [${show.mainField1} | ${show.mainField2}]"
 
         val sbMusic = SoftButton().apply {
             softButtonID = 101
-            text = "Музыка"
+            text = "Плеер"
             type = SoftButtonType.SBT_TEXT
             systemAction = SystemAction.DEFAULT_ACTION
             isHighlighted = (currentDisplayMode == DisplayMode.MUSIC)
@@ -630,11 +618,15 @@ class SdlService : Service() {
     override fun onDestroy() {
         super.onDestroy()
 
+        briefingJob?.cancel()
+        serviceJob.cancel()
+
         activeMediaController?.unregisterCallback(mediaControllerCallback)
         mediaSessionManager?.removeOnActiveSessionsChangedListener(activeSessionsChangedListener)
 
         sdlManager?.dispose()
         sdlManager = null
+        DebugState.updateHmiLevel("Disconnected")
     }
 
     override fun onBind(intent: Intent?): IBinder? {
@@ -643,6 +635,7 @@ class SdlService : Service() {
 
     private fun handleCustomButton(customButtonID: Int?) {
         if (customButtonID == null) return
+        DebugState.updateButton("SOFT_BTN_$customButtonID")
         if (currentDisplayMode == DisplayMode.BRIEFING) {
             briefingJob?.cancel()
         }
@@ -673,39 +666,27 @@ class SdlService : Service() {
             else -> return
         }
 
-        var handled = false
-
         // 1. Primary: activeMediaController
-        if (activeMediaController != null) {
+        val controller = activeMediaController
+        if (controller != null) {
             when (command) {
-                "NEXT" -> activeMediaController?.transportControls?.skipToNext()
-                "PREV" -> activeMediaController?.transportControls?.skipToPrevious()
+                "NEXT" -> controller.transportControls.skipToNext()
+                "PREV" -> controller.transportControls.skipToPrevious()
                 "PLAY_PAUSE" -> {
-                    if (activeMediaController?.playbackState?.state == PlaybackState.STATE_PLAYING) {
-                        activeMediaController?.transportControls?.pause()
+                    if (controller.playbackState?.state == PlaybackState.STATE_PLAYING) {
+                        controller.transportControls.pause()
                     } else {
-                        activeMediaController?.transportControls?.play()
+                        controller.transportControls.play()
                     }
                 }
             }
-            handled = true
-        }
-
-        // 2. Secondary: Broadcast to MediaListenerService
-        if (!handled) {
-            val intent = Intent("com.example.focussync.ACTION_MEDIA_COMMAND")
-            intent.putExtra("COMMAND", command)
-            intent.setPackage(packageName)
-            sendBroadcast(intent)
-            handled = true // Assume broadcast will handle it
+            return
         }
 
         // 2, 3, 4 Fallbacks are handled in MediaListenerService via Broadcast
-        if (!handled) {
-            val intent = Intent("com.example.focussync.ACTION_MEDIA_COMMAND")
-            intent.putExtra("COMMAND", command)
-            intent.setPackage(packageName)
-            sendBroadcast(intent)
-        }
+        val intent = Intent("com.example.focussync.ACTION_MEDIA_COMMAND")
+        intent.putExtra("COMMAND", command)
+        intent.setPackage(packageName)
+        sendBroadcast(intent)
     }
 }

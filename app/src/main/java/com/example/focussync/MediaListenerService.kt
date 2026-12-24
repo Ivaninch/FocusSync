@@ -27,6 +27,7 @@ class MediaListenerService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "MediaListenerService"
+        @Volatile
         var isConnected = false
         private val NAV_PACKAGES = setOf(
             "ru.yandex.yandexmaps",
@@ -125,9 +126,9 @@ class MediaListenerService : NotificationListenerService() {
 
             val fullText = "$title $text".lowercase()
             val arrow = when {
-                fullText.contains("налев") || fullText.contains("left") -> "<- "
-                fullText.contains("прав") || fullText.contains("right") -> "-> "
-                fullText.contains("разворот") || fullText.contains("u-turn") -> "<U> "
+                fullText.contains("разворот") || fullText.contains("разверн") || fullText.contains("u-turn") -> "<U> "
+                fullText.contains("налево") || fullText.contains("левее") || fullText.contains("поверните лев") || fullText.contains("left") -> "<- "
+                fullText.contains("направо") || fullText.contains("правее") || fullText.contains("поверните прав") || fullText.contains("right") -> "-> "
                 else -> "^ "
             }
 

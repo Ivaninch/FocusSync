@@ -22,6 +22,8 @@ import androidx.compose.ui.graphics.Color
 
 class MainActivity : ComponentActivity() {
 
+    private var isNotificationAccessGranted by mutableStateOf(false)
+
     companion object {
         private const val PERMISSION_REQUEST_CODE = 101
     }
@@ -29,6 +31,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        refreshNotificationAccessStatus()
         checkPermissionsAndStartService()
 
         setContent {
@@ -50,14 +53,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     fun DebugScreen(onRequestNotificationAccess: () -> Unit) {
         val state by DebugState.state.collectAsState()
-
-        var isNotificationGranted by remember {
-            mutableStateOf(NotificationManagerCompat.getEnabledListenerPackages(this@MainActivity).contains(packageName))
-        }
-
-        LaunchedEffect(Unit) {
-            isNotificationGranted = NotificationManagerCompat.getEnabledListenerPackages(this@MainActivity).contains(packageName)
-        }
+        val isNotificationGranted = isNotificationAccessGranted
 
         Column(modifier = Modifier.padding(16.dp)) {
             Text("FocusSync Live Debug", style = MaterialTheme.typography.headlineMedium)
@@ -127,6 +123,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshNotificationAccessStatus()
         if (!MediaListenerService.isConnected) {
             try {
                 val componentName = ComponentName(this, MediaListenerService::class.java)
@@ -135,6 +132,11 @@ class MainActivity : ComponentActivity() {
                 e.printStackTrace()
             }
         }
+    }
+
+    private fun refreshNotificationAccessStatus() {
+        isNotificationAccessGranted =
+            NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
     }
 
     private fun checkPermissionsAndStartService() {
