@@ -27,6 +27,7 @@ class MediaListenerService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "MediaListenerService"
+        const val ACTION_LISTENER_CONNECTED = "com.example.focussync.ACTION_LISTENER_CONNECTED"
         @Volatile
         var isConnected = false
         private val NAV_PACKAGES = setOf(
@@ -58,13 +59,34 @@ class MediaListenerService : NotificationListenerService() {
         isConnected = true
         DebugState.updateListenerStatus(true)
         Log.d(TAG, "Notification listener connected")
+
+        // Notify SdlService so it can (re)attach MediaSessionManager immediately
+        val connectedIntent = Intent(ACTION_LISTENER_CONNECTED).apply {
+            setPackage(packageName)
+        }
+        sendBroadcast(connectedIntent)
+
+        // Pick up any already-active navigation or media notifications immediately
+        try {
+            activeNotifications?.forEach { sbn ->
+                if (NAV_PACKAGES.contains(sbn.packageName) ||
+                    sbn.packageName == "ru.yandex.music" ||
+                    sbn.packageName == "com.spotify.music"
+                ) {
+                    onNotificationPosted(sbn)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to scan active notifications on connect", e)
+        }
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         isConnected = false
         DebugState.updateListenerStatus(false)
-        Log.d(TAG, "Notification listener disconnected")
+        Log.d(TAG, "Notification listener disconnected, requesting rebind")
+        NotificationListenerRebinder.requestRebindOnly(this)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {

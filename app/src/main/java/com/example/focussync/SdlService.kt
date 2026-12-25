@@ -3,6 +3,7 @@ package com.example.focussync
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -13,6 +14,7 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.smartdevicelink.managers.SdlManager
@@ -46,7 +48,6 @@ import com.smartdevicelink.proxy.rpc.listeners.OnRPCResponseListener
 import com.smartdevicelink.transport.BaseTransportConfig
 import com.smartdevicelink.transport.MultiplexTransportConfig
 import com.smartdevicelink.util.SystemInfo
-import android.service.notification.NotificationListenerService
 import java.util.Vector
 import android.provider.CalendarContract
 import android.os.BatteryManager
@@ -78,9 +79,17 @@ class SdlService : Service() {
     private var lastHandledMessageTimestamp: Long = System.currentTimeMillis()
     private var isSpeakingMessage: Boolean = false
     private var ttsHelper: TtsHelper? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private val serviceJob = SupervisorJob()
     private val serviceScope = CoroutineScope(Dispatchers.Main + serviceJob)
+
+    private val listenerConnectedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            Log.i(TAG, "NotificationListener connected broadcast received; refreshing MediaSessionManager")
+            setupMediaSessionManager()
+        }
+    }
 
     private val activeSessionsChangedListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
         updateActiveMediaController(controllers)
@@ -139,18 +148,16 @@ class SdlService : Service() {
             val channel = NotificationChannel(
                 NOTIFICATION_CHANNEL_ID,
                 "Focus Sync Service",
-                NotificationManager.IMPORTANCE_LOW
-            )
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                setSound(null, null)
+                enableVibration(false)
+            }
             val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             notificationManager.createNotificationChannel(channel)
         }
 
-        val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setOngoing(true)
-            .setContentTitle("Focus Sync")
-            .setContentText("Connected to Ford SYNC / Waiting for connection")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .build()
+        val notification = buildServiceNotification("Waiting for Ford SYNC connection...")
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(FOREGROUND_SERVICE_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
@@ -158,7 +165,15 @@ class SdlService : Service() {
             startForeground(FOREGROUND_SERVICE_ID, notification)
         }
 
+        val listenerFilter = IntentFilter(MediaListenerService.ACTION_LISTENER_CONNECTED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(listenerConnectedReceiver, listenerFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(listenerConnectedReceiver, listenerFilter)
+        }
+
         setupMediaSessionManager()
+        NotificationListenerRebinder.ensureConnected(this, serviceScope)
         ttsHelper = TtsHelper(this)
 
         serviceScope.launch {
@@ -201,14 +216,65 @@ class SdlService : Service() {
         }
     }
 
+    private fun buildServiceNotification(statusText: String) =
+        NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentTitle("Focus Sync")
+            .setContentText(statusText)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .build()
+
+    private fun updateServiceNotification(statusText: String) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(FOREGROUND_SERVICE_ID, buildServiceNotification(statusText))
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to update foreground notification", e)
+        }
+    }
+
+    private fun acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "FocusSync::SdlSessionWakeLock"
+                ).apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld != true) {
+                wakeLock?.acquire(4 * 60 * 60 * 1000L) // 4h safety timeout
+                Log.d(TAG, "Acquired PARTIAL_WAKE_LOCK for active Ford SYNC session")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to acquire WakeLock", e)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+                Log.d(TAG, "Released PARTIAL_WAKE_LOCK")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to release WakeLock", e)
+        }
+    }
+
     private fun setupMediaSessionManager() {
         try {
-            mediaSessionManager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            mediaSessionManager?.removeOnActiveSessionsChangedListener(activeSessionsChangedListener)
+            mediaSessionManager = manager
             val componentName = ComponentName(this, MediaListenerService::class.java)
-            mediaSessionManager?.addOnActiveSessionsChangedListener(activeSessionsChangedListener, componentName)
+            manager.addOnActiveSessionsChangedListener(activeSessionsChangedListener, componentName)
 
             // Get initial sessions
-            val controllers = mediaSessionManager?.getActiveSessions(componentName)
+            val controllers = manager.getActiveSessions(componentName)
             updateActiveMediaController(controllers)
         } catch (e: SecurityException) {
             Log.e(TAG, "Notification listener permission not granted", e)
@@ -233,14 +299,7 @@ class SdlService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!MediaListenerService.isConnected) {
-            try {
-                val componentName = ComponentName(this, MediaListenerService::class.java)
-                NotificationListenerService.requestRebind(componentName)
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
+        NotificationListenerRebinder.ensureConnected(this, serviceScope)
 
         if (sdlManager == null) {
             val appType = Vector<AppHMIType>()
@@ -288,7 +347,25 @@ class SdlService : Service() {
                             currentHmiLevel = hmiStatus.hmiLevel
                             DebugState.updateHmiLevel(currentHmiLevel.name)
 
+                            when (currentHmiLevel) {
+                                HMILevel.HMI_FULL, HMILevel.HMI_LIMITED -> {
+                                    acquireWakeLock()
+                                    updateServiceNotification("Connected to Ford SYNC (${currentHmiLevel.name})")
+                                }
+                                HMILevel.HMI_BACKGROUND -> {
+                                    updateServiceNotification("Ford SYNC in background")
+                                }
+                                HMILevel.HMI_NONE -> {
+                                    releaseWakeLock()
+                                    updateServiceNotification("Waiting for Ford SYNC connection...")
+                                }
+                            }
+
                             if (currentHmiLevel == HMILevel.HMI_FULL && previousLevel != HMILevel.HMI_FULL) {
+                                // Ensure listener & media session are alive as soon as car enters HMI_FULL
+                                NotificationListenerRebinder.ensureConnected(this@SdlService, serviceScope)
+                                setupMediaSessionManager()
+
                                 // Note: SYNC 1.1 on 4.2" display rejects dynamic graphics, so skip icon upload.
 
                                 val now = Calendar.getInstance()
@@ -670,11 +747,17 @@ class SdlService : Service() {
     override fun onDestroy() {
         super.onDestroy()
 
+        try {
+            unregisterReceiver(listenerConnectedReceiver)
+        } catch (_: Exception) {
+        }
+
         briefingJob?.cancel()
         briefingWeatherJob?.cancel()
         messageTimeoutJob?.cancel()
         ttsHelper?.shutdown()
         ttsHelper = null
+        releaseWakeLock()
         serviceJob.cancel()
 
         activeMediaController?.unregisterCallback(mediaControllerCallback)
